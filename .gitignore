@@ -1,0 +1,12 @@
+
+.databricks
+
+.databricks/
+.env
+*.key
+*.pem
+*.share
+data/
+*.csv
+*.json
+!src/config/*.json
