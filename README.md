@@ -1,2 +1,1 @@
-# capstone-
-maven-market project
+# Maven Market Lakehouse
