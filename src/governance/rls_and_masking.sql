@@ -9,6 +9,12 @@ CREATE TABLE IF NOT EXISTS maven_dev.operations.user_region_entitlements (
   role_label      STRING,
   updated_at      TIMESTAMP
 );
+-- Grant SELECT on entitlements table for RLS evaluation
+GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `executives`;
+GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `data_analysts`;
+GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `regional_managers_north`;
+GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `regional_managers_south`;
+GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `pii_authorized`;
 
 TRUNCATE TABLE maven_dev.operations.user_region_entitlements;
 
