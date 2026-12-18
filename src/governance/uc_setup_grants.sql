@@ -43,18 +43,13 @@ GRANT USE SCHEMA, SELECT ON SCHEMA maven_dev.semantic TO `regional_managers_nort
 GRANT USE SCHEMA, SELECT ON SCHEMA maven_dev.semantic TO `regional_managers_south`;
 GRANT USE SCHEMA, SELECT ON SCHEMA maven_dev.semantic TO `pii_authorized`;
 
--- Allow calling security UDFs and reading region entitlements in operations
+-- Allow calling security UDFs in operations
+-- (SELECT on user_region_entitlements is granted in rls_and_masking.sql right after table creation)
 GRANT USE SCHEMA, EXECUTE ON SCHEMA maven_dev.operations TO `executives`;
 GRANT USE SCHEMA, EXECUTE ON SCHEMA maven_dev.operations TO `data_analysts`;
 GRANT USE SCHEMA, EXECUTE ON SCHEMA maven_dev.operations TO `regional_managers_north`;
 GRANT USE SCHEMA, EXECUTE ON SCHEMA maven_dev.operations TO `regional_managers_south`;
 GRANT USE SCHEMA, EXECUTE ON SCHEMA maven_dev.operations TO `pii_authorized`;
-
-GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `executives`;
-GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `data_analysts`;
-GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `regional_managers_north`;
-GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `regional_managers_south`;
-GRANT SELECT ON TABLE maven_dev.operations.user_region_entitlements TO `pii_authorized`;
 
 -- 5. Verify Grants
 SHOW GRANTS ON CATALOG maven_dev;
