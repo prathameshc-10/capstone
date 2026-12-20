@@ -32,11 +32,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Java 17 (for PySpark)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: "3.12"
 
       - name: Install PySpark & pytest
         run: |
@@ -83,10 +88,14 @@ jobs:
         run: databricks bundle run job_maven_smoke_test -t test
 
   deploy_prod_gated:
-    needs: deploy_and_verify_test
+    needs: [ci_validate_and_unit_test, deploy_and_verify_test]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.target_env == 'prod')
+      always() &&
+      needs.ci_validate_and_unit_test.result == 'success' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.deploy_and_verify_test.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.target_env == 'prod')
+      )
     runs-on: ubuntu-latest
     environment: prod
     steps:
