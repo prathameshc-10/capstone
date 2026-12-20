@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 import csv
 import io
 
@@ -81,4 +85,5 @@ dbutils.fs.rm(TARGET_PATH, recurse=False)
 display(dbutils.fs.ls(PROMO_DIR))
 
 # COMMAND ----------
+
 
