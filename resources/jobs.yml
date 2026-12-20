@@ -1,4 +1,3 @@
-# Placeholder for jobs.yml
 resources:
   jobs:
     job_maven_master_orchestrator:
@@ -19,7 +18,7 @@ resources:
           - metric: RUN_DURATION_SECONDS
             op: GREATER_THAN
             value: ${var.sla_duration_sec}
-      
+
       email_notifications:
         on_failure:
           - ${var.alert_email}
@@ -31,7 +30,7 @@ resources:
           default: ${var.env}
         - name: catalog
           default: ${var.catalog}
-      
+
       environments:
         - environment_key: mongo_env
           spec:
@@ -143,6 +142,35 @@ resources:
               outcome: "true"
           timeout_seconds: 600
           notebook_task:
-            notebook_path: ../tests/test_transformations.py
+            notebook_path: ../src/operations/smoke_checks.py
             base_parameters:
+              env: "{{job.parameters.env}}"
+              catalog: "{{job.parameters.catalog}}"
+
+    job_maven_smoke_test:
+      name: "job_maven_smoke_test_${var.env}"
+      max_concurrent_runs: 1
+      timeout_seconds: 600
+      tags:
+        project: "maven_market"
+        environment: ${var.env}
+        workflow_role: "post_deploy_smoke_test"
+        cost_center: "retail_analytics"
+        owner: "data_engineers"
+        managed_by: "dab"
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+      parameters:
+        - name: env
+          default: ${var.env}
+        - name: catalog
+          default: ${var.catalog}
+      tasks:
+        - task_key: run_smoke_checks
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/operations/smoke_checks.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
               catalog: "{{job.parameters.catalog}}"

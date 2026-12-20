@@ -1,0 +1,9 @@
+{
+  "pages": [
+    {
+      "name": "executive-command-center",
+      "displayName": "Executive Command Center",
+      "pageType": "PAGE_TYPE_CANVAS"
+    }
+  ]
+}
