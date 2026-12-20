@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from pyspark.sql import Row, functions as F
 
 import pytest
 from pyspark.sql.types import IntegerType, StringType, StructField, StructType, TimestampType
@@ -58,30 +59,43 @@ def test_parse_flexible_date_ansi_safe(spark, raw_date, expected):
 
 
 def test_try_to_timestamp_handles_strings_native_timestamps_and_invalid_values(spark):
-    native_ts = datetime(2026, 12, 4, 8, 30, 0, tzinfo=timezone.utc)
-    str_schema = StructType([StructField("ts_val", StringType(), True)])
-    str_df = spark.createDataFrame(
-        [
-            ("2026-12-04T08:30:00+00:00",),
-            ("2026-12-04 08:30:00",),
-            ("NOT_A_TIMESTAMP",),
-            (None,),
-        ],
-        schema=str_schema,
-    ).withColumn("parsed", parse_flexible_timestamp("ts_val"))
-    str_results = [r["parsed"] for r in str_df.collect()]
-    assert str_results[0] == datetime(2026, 12, 4, 8, 30, 0)
-    assert str_results[1] == datetime(2026, 12, 4, 8, 30, 0)
-    assert str_results[2] is None
-    assert str_results[3] is None
+    prev_tz = spark.conf.get("spark.sql.session.timeZone")
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
+    try:
+        native_ts = datetime(2026, 12, 4, 8, 30, 0, tzinfo=timezone.utc)
+        str_schema = StructType([StructField("ts_val", StringType(), True)])
+        str_df = (
+            spark.createDataFrame(
+                [
+                    ("2026-12-04T08:30:00+00:00",),
+                    ("2026-12-04 08:30:00",),
+                    ("NOT_A_TIMESTAMP",),
+                    (None,),
+                ],
+                schema=str_schema,
+            )
+            .withColumn("parsed", parse_flexible_timestamp("ts_val"))
+            .withColumn("parsed_utc", F.date_format(F.col("parsed"), "yyyy-MM-dd HH:mm:ss"))
+        )
+        str_rows = str_df.collect()
+        assert isinstance(str_rows[0]["parsed"], datetime)
+        assert str_rows[0]["parsed_utc"] == "2026-12-04 08:30:00"
+        assert str_rows[1]["parsed_utc"] == "2026-12-04 08:30:00"
+        assert str_rows[2]["parsed"] is None
+        assert str_rows[3]["parsed"] is None
 
-    native_schema = StructType([StructField("ts_val", TimestampType(), True)])
-    native_df = spark.createDataFrame([(native_ts,), (None,)], schema=native_schema).withColumn(
-        "parsed", parse_flexible_timestamp("ts_val")
-    )
-    native_results = [r["parsed"] for r in native_df.collect()]
-    assert native_results[0] == datetime(2026, 12, 4, 8, 30, 0)
-    assert native_results[1] is None
+        native_schema = StructType([StructField("ts_val", TimestampType(), True)])
+        native_df = (
+            spark.createDataFrame([(native_ts,), (None,)], schema=native_schema)
+            .withColumn("parsed", parse_flexible_timestamp("ts_val"))
+            .withColumn("parsed_utc", F.date_format(F.col("parsed"), "yyyy-MM-dd HH:mm:ss"))
+        )
+        native_rows = native_df.collect()
+        assert isinstance(native_rows[0]["parsed"], datetime)
+        assert native_rows[0]["parsed_utc"] == "2026-12-04 08:30:00"
+        assert native_rows[1]["parsed"] is None
+    finally:
+        spark.conf.set("spark.sql.session.timeZone", prev_tz)
 
 
 def test_cast_columns_ansi_safe_try_cast(spark):
@@ -210,8 +224,8 @@ def test_stage_returns_and_left_anti_orphan_fk_detection(spark):
 
 
 def test_stage_order_amendments_validation_and_quarantine(spark):
-    valid_item = [{"product_id": 10, "old_quantity": 2, "new_quantity": 3, "unit_price": 5.0}]
-    bad_item = [{"product_id": -5, "old_quantity": 2, "new_quantity": 3, "unit_price": 5.0}]
+    valid_item = [Row(product_id=10, old_quantity=2, new_quantity=3, unit_price=5.0)]
+    bad_item = [Row(product_id=-5, old_quantity=2, new_quantity=3, unit_price=5.0)]
 
     df = spark.createDataFrame(
         [
