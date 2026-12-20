@@ -1,12 +1,15 @@
 # Databricks notebook source
-from datetime import datetime, timezone
-from pymongo import MongoClient
+# ==============================================================================
+# Cell 1: Widgets, ADLS Raw Paths & SCD Type 2 Constants
+# ==============================================================================
+from collections import defaultdict
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pymongo import MongoClient, UpdateOne
 from pyspark.sql import functions as F
 
-# COMMAND ----------
-
 dbutils.widgets.dropdown("env", "dev", ["dev", "test", "prod"], "Environment")
-dbutils.widgets.text("storage_account", "adlscap", "ADLS Storage Account")
+dbutils.widgets.text("storage_account", "adlscap1", "ADLS Storage Account")
 dbutils.widgets.text("container", "capstone", "ADLS Container")
 dbutils.widgets.text("secret_scope", "maven_cap", "Key Vault Secret Scope")
 dbutils.widgets.text("mongo_db", "maven_market", "MongoDB Database")
@@ -27,7 +30,10 @@ NUM_SCD2_CUSTOMERS = int(dbutils.widgets.get("num_scd2_customers").strip())
 SEED_MODE          = dbutils.widgets.get("seed_mode").strip()
 CATALOG_NAME       = f"maven_{ENV}"
 
-# Exact ADLS paths matching capstone > {env} > landing > raw > {customers, products}
+assert ENV in {"dev", "test", "prod"}, f"Invalid env '{ENV}'. Must be dev, test, or prod."
+assert SEED_MODE in {"initial_with_history", "add_incremental_v4"}, f"Invalid seed_mode '{SEED_MODE}'."
+
+# Exact ADLS paths matching capstone/{env}/landing/raw/{customers,products}
 ABFSS_LANDING_RAW  = f"abfss://{CONTAINER}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{ENV}/landing/raw"
 CUSTOMERS_CSV_PATH = f"{ABFSS_LANDING_RAW}/customers/"
 PRODUCTS_CSV_PATH  = f"{ABFSS_LANDING_RAW}/products/"
@@ -62,6 +68,24 @@ V3_CITY_COUNTRY = [
 ]
 
 # COMMAND ----------
+
+# ==============================================================================
+# Cell 2: BSON Sanitizer & Multi-Year Customer Picker
+# ==============================================================================
+def sanitize_for_mongo(record: dict) -> dict:
+    """Converts Spark DateType (datetime.date) and DecimalType values into BSON-safe types."""
+    clean = {}
+    for k, v in record.items():
+        if isinstance(v, datetime):
+            clean[k] = v.isoformat()
+        elif isinstance(v, date):
+            clean[k] = v.isoformat()  # e.g., "1961-08-26"
+        elif isinstance(v, Decimal):
+            clean[k] = float(v)
+        else:
+            clean[k] = v
+    return clean
+
 
 def pick_multi_year_customer_ids(limit_n: int):
     pos_tbl = f"{CATALOG_NAME}.bronze.brz_pos_transactions"
@@ -98,25 +122,9 @@ def pick_multi_year_customer_ids(limit_n: int):
 
 # COMMAND ----------
 
-from datetime import date, datetime, timezone
-from decimal import Decimal
-
-
-def sanitize_for_mongo(record: dict) -> dict:
-    """Converts Spark DateType (datetime.date) and DecimalType values into BSON-safe types."""
-    clean = {}
-    for k, v in record.items():
-        if isinstance(v, datetime):
-            clean[k] = v.isoformat()
-        elif isinstance(v, date):
-            clean[k] = v.isoformat()  # e.g., "1961-08-26"
-        elif isinstance(v, Decimal):
-            clean[k] = float(v)
-        else:
-            clean[k] = v
-    return clean
-
-
+# ==============================================================================
+# Cell 3: Seed MongoDB Atlas (Initial V1/V2/V3 History or Incremental V4 CDC)
+# ==============================================================================
 mongo_uri = dbutils.secrets.get(scope=SECRET_SCOPE, key="mongodb-atlas-uri")
 client = MongoClient(mongo_uri)
 client.admin.command("ping")
@@ -288,6 +296,3 @@ try:
         )
 finally:
     client.close()
-
-# COMMAND ----------
-

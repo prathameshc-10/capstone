@@ -1,4 +1,7 @@
 # Databricks notebook source
+# ==============================================================================
+# Cell 1: Widgets, Separated ADLS Landing Paths & Volume Controls
+# ==============================================================================
 import csv
 import io
 import json
@@ -8,12 +11,14 @@ from datetime import date, datetime, timedelta, timezone
 from pyspark.sql import functions as F
 
 dbutils.widgets.dropdown("env", "dev", ["dev", "test", "prod"], "Environment")
-dbutils.widgets.text("storage_account", "adlscap", "ADLS Storage Account")
+dbutils.widgets.text("storage_account", "adlscap1", "ADLS Storage Account")
 dbutils.widgets.text("container", "capstone", "ADLS Container")
+dbutils.widgets.text("secret_scope", "maven_cap", "Key Vault Secret Scope")
 
 ENV             = dbutils.widgets.get("env").strip().lower()
 STORAGE_ACCOUNT = dbutils.widgets.get("storage_account").strip()
 CONTAINER       = dbutils.widgets.get("container").strip()
+SECRET_SCOPE    = dbutils.widgets.get("secret_scope").strip()
 CATALOG_NAME    = f"maven_{ENV}"
 
 assert ENV in {"dev", "test", "prod"}, f"Invalid env '{ENV}'. Must be one of: dev, test, prod."
@@ -29,15 +34,15 @@ STORES_SOURCE = f"{ABFSS_LANDING_RAW}/stores/"
 print(f"ENV={ENV} | RAW={ABFSS_LANDING_RAW} | SYNTHETIC={ABFSS_LANDING_SYNTHETIC}")
 
 # Target years & volume controls
-TARGET_YEARS           = [2024, 2025, 2026]
-TXNS_PER_YEAR          = 15000   # Valid transactions per year (45,000 total across 2024-2026)
-RETURNS_TOTAL          = 4500    # Valid returns across 2024-2026
-NUM_AMENDMENTS         = 150     # Valid order amendments across 2024-2026
+TARGET_YEARS          = [2024, 2025, 2026]
+TXNS_PER_YEAR         = 15000   # Valid transactions per year (45,000 total across 2024-2026)
+RETURNS_TOTAL         = 4500    # Valid returns across 2024-2026
+NUM_AMENDMENTS        = 150     # Valid order amendments across 2024-2026
 
 # Garbage seeding controls (for Silver quarantine tables)
-GARBAGE_TXNS_PER_YEAR  = 150     # Seeded into each yearly transactions CSV
-GARBAGE_RETURNS_COUNT  = 120     # Seeded into returns CSV
-GARBAGE_AMENDMENTS     = 30      # Seeded into order_amendments JSONL
+GARBAGE_TXNS_PER_YEAR = 150     # Seeded into each yearly transactions CSV
+GARBAGE_RETURNS_COUNT = 120     # Seeded into returns CSV
+GARBAGE_AMENDMENTS    = 30      # Seeded into order_amendments JSONL
 
 # Promotions aligned to 2024-2026
 PROMO_CATALOG = [
@@ -68,14 +73,18 @@ PRODUCT_TAXONOMY = [
 
 COUNTRY_CURRENCY = {"USA": "USD", "Canada": "CAD", "Mexico": "MXN"}
 
+# COMMAND ----------
 
+# ==============================================================================
+# Cell 2: Load Synced Reference Keys (Bronze -> ADLS MongoDB -> Atlas Fallback)
+# ==============================================================================
 def fmt_mdy(d: date) -> str:
     """Formats dates as M/D/YYYY (no leading zeros) to match MavenMarket CSV files."""
     return f"{d.month}/{d.day}/{d.year}"
 
 
 def load_reference_keys():
-    # 1. Stores from Read-Only raw/csv/stores/
+    # 1. Stores from Read-Only raw/stores/
     stores = [
         {
             "store_id": int(r["store_id"]),
@@ -106,17 +115,19 @@ def load_reference_keys():
     except Exception as e:
         print(f"  [Info] Bronze Mongo tables unavailable ({type(e).__name__}); trying ADLS mongodb/...")
 
-    # Priority 2: Landed MongoDB JSON in {ENV}/landing/mongodb/
+    # Priority 2: Landed MongoDB NDJSON batches in {ENV}/landing/mongodb/batch_*/
     if not product_ids or not customer_ids:
         try:
             product_ids = sorted(
                 int(r["product_id"])
-                for r in spark.read.json(f"{ABFSS_LANDING_MONGODB}/products/")
+                for r in spark.read.option("recursiveFileLookup", "true")
+                         .json(f"{ABFSS_LANDING_MONGODB}/products/")
                          .select("product_id").dropna().distinct().collect()
             )
             customer_ids = sorted(
                 int(r["customer_id"])
-                for r in spark.read.json(f"{ABFSS_LANDING_MONGODB}/customers/")
+                for r in spark.read.option("recursiveFileLookup", "true")
+                         .json(f"{ABFSS_LANDING_MONGODB}/customers/")
                          .select("customer_id").dropna().distinct().collect()
             )
             key_source = f"{ABFSS_LANDING_MONGODB}"
@@ -127,21 +138,23 @@ def load_reference_keys():
     if not product_ids or not customer_ids:
         try:
             from pymongo import MongoClient
-            mongo_uri = dbutils.secrets.get(scope="maven_cap", key="mongodb-atlas-uri")
+            mongo_uri = dbutils.secrets.get(scope=SECRET_SCOPE, key="mongodb-atlas-uri")
             client = MongoClient(mongo_uri)
-            db = client["maven_market"]
-            product_ids = sorted({
-                int(doc["product_id"])
-                for doc in db["products"].find({}, {"product_id": 1})
-                if doc.get("product_id") is not None
-            })
-            customer_ids = sorted({
-                int(doc["customer_id"])
-                for doc in db["customers"].find({}, {"customer_id": 1})
-                if doc.get("customer_id") is not None
-            })
-            client.close()
-            key_source = "MongoDB Atlas (maven_market)"
+            try:
+                db = client["maven_market"]
+                product_ids = sorted({
+                    int(doc["product_id"])
+                    for doc in db["products"].find({}, {"product_id": 1})
+                    if doc.get("product_id") is not None
+                })
+                customer_ids = sorted({
+                    int(doc["customer_id"])
+                    for doc in db["customers"].find({}, {"customer_id": 1})
+                    if doc.get("customer_id") is not None
+                })
+                key_source = "MongoDB Atlas (maven_market)"
+            finally:
+                client.close()
         except Exception as e:
             print(f"  [Info] MongoDB Atlas fallback unavailable ({type(e).__name__}: {e})")
 
@@ -161,6 +174,9 @@ store_ids = [s["store_id"] for s in stores]
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 3: Row-by-Row Valid & Quarantine-Garbage Dataset Generators
+# ==============================================================================
 def yield_calendar_rows(years):
     start_d = date(min(years), 1, 1)
     end_d   = date(max(years), 12, 31)
@@ -211,8 +227,8 @@ def build_garbage_transaction(year: int) -> dict:
 
 
 def yield_transaction_rows(year: int, num_valid: int, num_garbage: int):
-    start_d = date(year, 1, 1)
-    end_d   = date(year, 12, 31)
+    start_d  = date(year, 1, 1)
+    end_d    = date(year, 12, 31)
     num_days = (end_d - start_d).days + 1
 
     qty_choices = [1, 2, 3, 4, 5, 6]
@@ -353,7 +369,15 @@ def build_garbage_amendment_line(years) -> str:
         "region": "MARS",
         "promo_id": "INVALID_PROMO",
         "promo_code": "FAKE99",
-        "amended_items": [{"product_id": -5, "old_quantity": -1, "new_quantity": -3, "unit_price": -10.0, "line_adjustment_amount": -99999.0}],
+        "amended_items": [
+            {
+                "product_id": -5,
+                "old_quantity": -1,
+                "new_quantity": -3,
+                "unit_price": -10.0,
+                "line_adjustment_amount": -99999.0,
+            }
+        ],
         "total_adjustment_amount": -99999.0,
         "currency": "ZZZ",
         "requested_by": "UNKNOWN_ACTOR",
@@ -468,6 +492,9 @@ def yield_product_family_rows(pids):
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 4: Serverless-Safe In-Memory ADLS Writers & Synthetic Seeding Run
+# ==============================================================================
 def write_csv_and_upload(rows_gen, fieldnames, relative_path: str):
     abfss_target = f"{ABFSS_LANDING_SYNTHETIC}/{relative_path}"
     buf = io.StringIO()
@@ -545,6 +572,9 @@ write_csv_and_upload(
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 5: Verify Landed ADLS Files & Preview Seeded Garbage Rows
+# ==============================================================================
 for subpath in [
     "csv/calendar",
     "csv/transactions",
@@ -581,6 +611,3 @@ display(df_rets.filter(
     | F.expr("try_cast(product_id AS INT)").isNull()
     | (F.expr("try_cast(product_id AS INT)") <= 0)
 ).limit(10))
-
-# COMMAND ----------
-

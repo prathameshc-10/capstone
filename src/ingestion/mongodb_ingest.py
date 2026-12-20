@@ -1,13 +1,22 @@
 # Databricks notebook source
+# MAGIC %md
+# MAGIC ### MongoDB Atlas Master-Data Ingestion (`customers` & `products`)
+# MAGIC **Ingestion Strategy Rationale (M-23 / A-24):**
+# MAGIC * **`customers` — Incremental Watermark (`updated_at`):** Higher-volume master entity (~10k+ records) experiencing frequent profile, loyalty card, and city/region changes that feed downstream Silver SCD Type 2 (`silver_customers_scd2`). Queries only documents where `updated_at > last_watermark_utc` across governed Bronze and landed ADLS batches.
+# MAGIC * **`products` — Full Snapshot:** Compact, low-volatility reference catalog (~1,560 SKUs) where a full extract completes in seconds and guarantees complete price/cost synchronization on every batch run.
+
+# COMMAND ----------
+
+# ==============================================================================
+# Cell 1: Environment Widgets, ADLS Landing Paths & Key Vault Secret
+# ==============================================================================
 from datetime import datetime, timedelta, timezone
 import json
 from pymongo import MongoClient
 from pyspark.sql import functions as F
 
-# COMMAND ----------
-
 dbutils.widgets.dropdown("env", "dev", ["dev", "test", "prod"], "Environment")
-dbutils.widgets.text("storage_account", "adlscap", "ADLS Storage Account")
+dbutils.widgets.text("storage_account", "adlscap1", "ADLS Storage Account")
 dbutils.widgets.text("container", "capstone", "ADLS Container")
 dbutils.widgets.text("secret_scope", "maven_cap", "Key Vault Secret Scope")
 dbutils.widgets.text("mongo_db", "maven_market", "MongoDB Database")
@@ -25,21 +34,19 @@ LOOKBACK_MINUTES = int(dbutils.widgets.get("lookback_minutes").strip() or "0")
 CATALOG_NAME      = f"maven_{ENV}"
 BRONZE_SCHEMA     = "bronze"
 ADLS_LANDING_BASE = f"abfss://{CONTAINER}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{ENV}/landing/mongodb"
-RUN_TS            = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 MONGO_URI = dbutils.secrets.get(scope=SECRET_SCOPE, key="mongodb-atlas-uri")
 
 print(
     f"Configured ENV={ENV} | Catalog={CATALOG_NAME} | Target={ADLS_LANDING_BASE} "
-    f"| Lookback={LOOKBACK_MINUTES}m | Run={RUN_TS}"
+    f"| Lookback={LOOKBACK_MINUTES}m"
 )
 
 # COMMAND ----------
 
-client = MongoClient(MONGO_URI)
-db = client[MONGO_DB]
-
-
+# ==============================================================================
+# Cell 2: Watermark Lookup & Schema-Safe NDJSON Landing Helpers
+# ==============================================================================
 def get_last_watermark_utc(bronze_table: str, raw_dir: str, watermark_col: str = "updated_at"):
     """
     Returns the latest UTC watermark across BOTH the governed Bronze Delta table
@@ -95,6 +102,8 @@ def write_ndjson_batch(docs: list, batch_path: str):
 
 
 def land_mongo_collection(
+    db,
+    run_ts: str,
     collection_name: str,
     bronze_table: str,
     incremental: bool = False,
@@ -111,7 +120,7 @@ def land_mongo_collection(
                 if LOOKBACK_MINUTES > 0
                 else last_wm_utc
             )
-            wm_iso = effective_wm.isoformat()  # Always preserves '+00:00' suffix
+            wm_iso = effective_wm.isoformat()  # Preserves '+00:00' UTC offset
             query_filter = {watermark_col: {"$gt": wm_iso}}
             print(f"[{collection_name}] Incremental extract where {watermark_col} > {wm_iso}")
         else:
@@ -124,19 +133,24 @@ def land_mongo_collection(
         print(f"[{collection_name}] No new or updated documents to land.")
         return 0
 
-    batch_path = f"{raw_dir}/batch_{RUN_TS}"
+    batch_path = f"{raw_dir}/batch_{run_ts}"
     write_ndjson_batch(docs, batch_path)
     print(f"[{collection_name}] Landed {len(docs)} documents -> {batch_path}")
     return len(docs)
 
+# COMMAND ----------
+
+# ==============================================================================
+# Cell 3: Execute MongoDB Atlas Extract
+# ==============================================================================
+RUN_TS = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+client = MongoClient(MONGO_URI)
+db = client[MONGO_DB]
 
 try:
     # Customers: incremental via updated_at (A-24) | Products: full snapshot (M-23)
-    cust_cnt = land_mongo_collection("customers", "brz_mongo_customers", incremental=True)
-    prod_cnt = land_mongo_collection("products",  "brz_mongo_products",  incremental=False)
-    print(f"MongoDB extract complete | customers={cust_cnt} | products={prod_cnt}")
+    cust_cnt = land_mongo_collection(db, RUN_TS, "customers", "brz_mongo_customers", incremental=True)
+    prod_cnt = land_mongo_collection(db, RUN_TS, "products",  "brz_mongo_products",  incremental=False)
+    print(f"MongoDB extract complete (Run={RUN_TS}) | customers={cust_cnt} | products={prod_cnt}")
 finally:
     client.close()
-
-# COMMAND ----------
-
