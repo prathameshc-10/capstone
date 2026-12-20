@@ -1,0 +1,9 @@
+# Placeholder for dashboards.yml
+resources:
+  dashboards:
+    dashboard_sales_and_profit:
+      display_name: "[${var.env}] Maven Market - M-100 Sales & Profit"
+      file_path: ../src/dashboards/sales_and_profit.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      embed_credentials: false
+      parent_path: /Workspace/Shared/Dashboards/maven_market

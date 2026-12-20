@@ -1,1 +1,68 @@
 # Placeholder for ci_cd.yml
+name: Maven Market Lakehouse CI/CD
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: maven-dab-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DATABRICKS_HOST: https://adb-7405607473440833.13.azuredatabricks.net
+  DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+  DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+
+jobs:
+  ci_validate_and_unit_test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PySpark & pytest
+        run: pip install pyspark==3.5.3 pytest
+
+      - name: Run Unit Tests (JSON, Dates & KPI Formulas)
+        run: pytest tests/test_transformations.py
+
+      - uses: databricks/setup-cli@main
+
+      - name: Validate DAB Across DEV, TEST, and PROD Targets
+        run: |
+          databricks bundle validate -t dev
+          databricks bundle validate -t test
+          databricks bundle validate -t prod
+
+  deploy_and_verify_test:
+    needs: ci_validate_and_unit_test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+
+      - name: Deploy Bundle to Isolated TEST Target (maven_test)
+        run: databricks bundle deploy -t test
+
+      - name: Run Orchestrator & Post-Deploy Smoke Checks in TEST
+        run: databricks bundle run job_maven_master_orchestrator -t test
+
+  deploy_prod_gated:
+    needs: deploy_and_verify_test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+
+      - name: Deploy Approved Release to PROD Target (maven_prod)
+        run: databricks bundle deploy -t prod
