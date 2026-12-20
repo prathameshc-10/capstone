@@ -24,6 +24,7 @@ resources:
           notify_on_ok: true
           subscriptions:
             - user_email: ${var.alert_email}
+            - user_email: ${var.alert_email_2}
       schedule:
         quartz_cron_schedule: "0 */15 * * * ?"
         timezone_id: "Asia/Kolkata"
@@ -50,6 +51,7 @@ resources:
           notify_on_ok: true
           subscriptions:
             - user_email: ${var.alert_email}
+            - user_email: ${var.alert_email_2}
       schedule:
         quartz_cron_schedule: "0 */30 * * * ?"
         timezone_id: "Asia/Kolkata"

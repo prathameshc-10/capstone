@@ -22,8 +22,10 @@ resources:
       email_notifications:
         on_failure:
           - ${var.alert_email}
+          - ${var.alert_email_2}
         on_duration_warning_threshold_exceeded:
           - ${var.alert_email}
+          - ${var.alert_email_2}
 
       parameters:
         - name: env

@@ -32,9 +32,12 @@ variables:
   alert_email:
     description: "Operational failure and SLA alert recipient"
     default: "goelkashish467@gmail.com"
+  alert_email_2:
+    description: "Operational failure and SLA alert recipient (secondary)"
+    default: "chaudhariprathamesh22@gmail.com"
   sp_app_id:
     description: "Application (Client) ID of sp-maven-cicd-deployer"
-    default: "1dc5a975-efcd-4272-95f8-f368e0956db8"
+    default: "cb605fd2-9f4a-4a5a-8fbf-d3ef8cfe2b3c"
   sla_duration_sec:
     description: "Maximum allowed end-to-end orchestrator duration in seconds"
     default: 2400
