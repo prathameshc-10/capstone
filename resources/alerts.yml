@@ -1,0 +1,55 @@
+# Placeholder for alerts.yml
+resources:
+  alerts:
+    alert_quarantine_rate_spike:
+      display_name: "[${var.env}] Maven Market - High Streaming Quarantine Rate (>10%)"
+      warehouse_id: ${var.warehouse_id}
+      query_text: |
+        SELECT
+          stream_name,
+          MAX(quarantine_rate_pct) AS max_quarantine_rate_pct
+        FROM ${var.catalog}.operations.ops_streaming_health
+        GROUP BY stream_name
+        ORDER BY max_quarantine_rate_pct DESC
+      evaluation:
+        source:
+          name: "max_quarantine_rate_pct"
+        comparison_operator: GREATER_THAN
+        threshold:
+          value:
+            double_value: 10.0
+        empty_result_state: OK
+        notification:
+          retrigger_seconds: 1800
+          notify_on_ok: true
+          subscriptions:
+            - user_email: ${var.alert_email}
+      schedule:
+        quartz_cron_schedule: "0 */15 * * * ?"
+        timezone_id: "Asia/Kolkata"
+        pause_status: PAUSED
+
+    alert_data_freshness_breach:
+      display_name: "[${var.env}] Maven Market - Data Freshness SLO Breach"
+      warehouse_id: ${var.warehouse_id}
+      query_text: |
+        SELECT
+          COUNT(*) AS breached_table_count
+        FROM ${var.catalog}.operations.ops_data_freshness
+        WHERE slo_status = 'BREACHED'
+      evaluation:
+        source:
+          name: "breached_table_count"
+        comparison_operator: GREATER_THAN
+        threshold:
+          value:
+            double_value: 0.0
+        empty_result_state: OK
+        notification:
+          retrigger_seconds: 1800
+          notify_on_ok: true
+          subscriptions:
+            - user_email: ${var.alert_email}
+      schedule:
+        quartz_cron_schedule: "0 */30 * * * ?"
+        timezone_id: "Asia/Kolkata"

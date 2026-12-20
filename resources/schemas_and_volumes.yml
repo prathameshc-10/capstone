@@ -1,0 +1,35 @@
+resources:
+  schemas:
+    bronze_schema:
+      name: bronze
+      catalog_name: ${var.catalog}
+      comment: "Append-only raw Delta tables with ingestion audit metadata (${var.env})"
+
+    silver_schema:
+      name: silver
+      catalog_name: ${var.catalog}
+      comment: "Cleansed, deduplicated, flattened, and SCD Type 2 tables (${var.env})"
+
+    gold_schema:
+      name: gold
+      catalog_name: ${var.catalog}
+      comment: "Governed dimensional star schema and aggregated materialized views (${var.env})"
+
+    semantic_schema:
+      name: semantic
+      catalog_name: ${var.catalog}
+      comment: "Business-friendly semantic layer views over Gold tables (${var.env})"
+
+    operations_schema:
+      name: operations
+      catalog_name: ${var.catalog}
+      comment: "Quarantine records, DQ rule logs, reconciliation, security UDFs, and telemetry (${var.env})"
+
+  volumes:
+    landing_raw_volume:
+      name: landing_raw
+      catalog_name: ${var.catalog}
+      schema_name: bronze
+      volume_type: EXTERNAL
+      storage_location: "abfss://${var.container}@${var.storage_account}.dfs.core.windows.net/${var.env}/landing/raw/"
+      comment: "Governed external landing volume over ADLS raw files (${var.env})"
