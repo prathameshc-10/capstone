@@ -10,3 +10,7 @@ data/
 *.csv
 *.json
 !src/config/*.json
+!src/dashboards/*.lvdash.json
+.venv/
+.pytest_cache/
+__pycache__/
