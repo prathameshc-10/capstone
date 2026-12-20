@@ -1,19 +1,88 @@
-# This is a Declarative Automation Bundle definition for capstone.
-# The Databricks extension requires databricks.yml configuration file.
-# See https://docs.databricks.com/dev-tools/bundles/index.html for documentation.
-
 bundle:
   name: capstone
 
+# Explicit linking to every modular resource file inside resources/
+include:
+  - resources/schemas_and_volumes.yml
+  - resources/pipelines.yml
+  - resources/dashboards.yml
+  - resources/alerts.yml
+  - resources/jobs.yml
+
+# Centralized variables shared across all linked resource files (M-133)
+variables:
+  env:
+    description: "Short environment identifier (dev, test, prod)"
+    default: "dev"
+  catalog:
+    description: "Target Unity Catalog for the active environment"
+    default: "maven_dev"
+  storage_account:
+    description: "ADLS Gen2 storage account name"
+    default: "adlscap1"
+  container:
+    description: "ADLS Gen2 container name"
+    default: "capstone"
+  secret_scope:
+    description: "Azure Key Vault-backed Databricks secret scope"
+    default: "maven_cap"
+  warehouse_id:
+    description: "Serverless or Pro SQL Warehouse ID for dashboards and alerts"
+    default: "d6422e6918d040fd"
+  alert_email: 
+    description: "Operational failure and SLA alert recipient"
+    default: "goelkashish467@gmail.com"
+  sp_app_id:
+    description: "Application (Client) ID of sp-maven-cicd-deployer"
+    default: "1dc5a975-efcd-4272-95f8-f368e0956db8"
+  sla_duration_sec:
+    description: "Maximum allowed end-to-end orchestrator duration in seconds"
+    default: 2400
+
+# Isolated environment targets, runtime identities, and permissions (M-12, M-109-M-115, M-143)
 targets:
   dev:
-    mode: development
+    # Remove 'mode: development' (or comment it out) so DAB uses exact schema names:
+    # bronze, silver, gold, semantic, operations — matching bronze_ref() and event_log!
     default: true
     workspace:
-      host: https://adb-7405607473440833.13.azuredatabricks.net
+      host: https://adb-7405609867279175.15.azuredatabricks.net
+    variables:
+      env: "dev"
+      catalog: "maven_dev"
+      sla_duration_sec: 3600
 
-  ## Optionally, there could be 'staging' or 'prod' targets here.
-  #
-  # prod:
-  #   workspace:
-  #     host: https://adb-7405607473440833.13.azuredatabricks.net
+  test:
+    workspace:
+      host: https://adb-7405609867279175.15.azuredatabricks.net
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/test
+    run_as:
+      service_principal_name: ${var.sp_app_id}
+    variables:
+      env: "test"
+      catalog: "maven_test"
+      sla_duration_sec: 2400
+    permissions:
+      - user_name: "harshnandal115@gmail.com"
+        level: CAN_MANAGE
+      - group_name: "data_engineers"
+        level: CAN_VIEW
+      - service_principal_name: ${var.sp_app_id}
+        level: CAN_MANAGE
+
+  prod:
+    mode: production
+    workspace:
+      host: https://adb-7405609867279175.15.azuredatabricks.net
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/prod
+    run_as:
+      service_principal_name: ${var.sp_app_id}
+    variables:
+      env: "prod"
+      catalog: "maven_prod"
+      sla_duration_sec: 1800
+    permissions:
+      - group_name: "data_engineers"
+        level: CAN_VIEW
+      - service_principal_name: ${var.sp_app_id}
+        level: CAN_MANAGE
