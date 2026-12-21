@@ -23,7 +23,7 @@
         {
           "displayName": "metric_rate",
           "description": "Unit return rate",
-          "expression": "100.0*SUM(`returned`)/NULLIF(SUM(`sold`),0)"
+          "expression": "CASE\r\n    WHEN SUM(`sold`) > 0\r\n    THEN ROUND(100.0 * SUM(`returned`) / SUM(`sold`), 2)\r\n    ELSE 0.0\r\nEND"
         },
         {
           "displayName": "metric_amount",
