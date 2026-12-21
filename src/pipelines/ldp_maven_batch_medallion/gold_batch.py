@@ -1,5 +1,4 @@
 # Databricks notebook source
-# Databricks notebook source
 # Cell 1: Configuration & Silver Table Registry (Aligned with bronze_batch & silver_batch)
 
 from pyspark import pipelines as dp
@@ -43,7 +42,10 @@ def gold_ref(table_name: str) -> str:
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 2: Standardized Business Measure Formulas & Reusable Helpers (M-57)
 
 # ==============================================================================
@@ -155,7 +157,10 @@ def summarize_quarantine_tables(table_keys: list) -> DataFrame:
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 3: Conformed Dimensions — Master & Reference (M-54, M-55)
 
 @dp.materialized_view(
@@ -248,7 +253,10 @@ def dim_promotion():
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 4: Conformed Dimensions — Product (SCD1) & Customer (SCD2) (M-48, M-54, M-55)
 
 @dp.materialized_view(
@@ -357,7 +365,10 @@ def dim_customer():
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 5: Enterprise Fact Tables — POS Sales & Returns (M-53, M-55, M-57)
 
 @dp.materialized_view(
@@ -465,7 +476,10 @@ def fact_returns():
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 6: Enterprise Fact Tables — Batch JSON Order Amendments (M-53, M-55)
 
 @dp.materialized_view(
@@ -629,7 +643,10 @@ def fact_order_amendment_items():
 
 # COMMAND ----------
 
+
+
 # COMMAND ----------
+
 # Cell 7: Business Summary & Operational Quality Materialized Views (M-56, M-57)
 
 @dp.materialized_view(
@@ -740,49 +757,107 @@ def gold_returns_by_month():
         )
     )
 
-
 @dp.materialized_view(
     name=gold_ref("gold_customer_analytics"),
     comment=(
-        "Customer Analytics summary: LTV, Transactions, Units Bought, Avg Basket, Acquisition Cohort, "
-        "and Behavioral Loyalty Score & Tier. Grain: 1 row per customer_id + sales_region."
+        "Customer Analytics summary: LTV, Transactions, Units Bought, "
+        "Avg Basket, Acquisition Cohort, and Behavioral Loyalty Score & Tier. "
+        "Grain: 1 row per customer_id + sales_region."
     ),
     table_properties={"quality": "gold"},
     cluster_by=["sales_region", "loyalty_tier"],
 )
 def gold_customer_analytics():
+
     fs = dp.read(gold_ref("fact_sales"))
 
-    base = (
-        fs.filter(F.col("customer_id").isNotNull())
-        .groupBy("customer_id", "sales_region")
+    # Step 1: Calculate basket-level sales
+    # One basket per customer, transaction date and store within a region
+
+    baskets = (
+        fs.filter(
+            F.col("customer_id").isNotNull()
+            & F.col("transaction_date").isNotNull()
+        )
+        .groupBy(
+            "customer_id",
+            "sales_region",
+            "transaction_date",
+            "store_id"
+        )
         .agg(
-            F.count("sales_key").alias("total_transactions"),
-            F.sum("quantity").alias("total_units_purchased"),
-            F.round(F.sum("net_sales"), 2).alias("lifetime_value"),
-            F.round(F.avg("net_sales"), 2).alias("avg_basket_value"),
+            F.sum("net_sales").alias("basket_sales"),
+            F.sum("quantity").alias("basket_units"),
+        )
+    )
+
+    # Step 2: Identify customers purchasing on different days
+
+    repeat_buyer = (
+        F.col("last_purchase_date") > F.col("first_purchase_date")
+    )
+
+    # Step 3: Calculate customer-level business measures
+
+    base = (
+        baskets.groupBy("customer_id", "sales_region")
+        .agg(
+            F.count("*").alias("total_transactions"),
+
+            F.sum("basket_units").alias("total_units_purchased"),
+
+            F.round(
+                F.sum("basket_sales"), 2
+            ).alias("lifetime_value"),
+
+            F.round(
+                F.sum("basket_sales") / F.count("*"), 2
+            ).alias("avg_basket_value"),
+
             F.min("transaction_date").alias("first_purchase_date"),
+
             F.max("transaction_date").alias("last_purchase_date"),
         )
-        .withColumn("cohort_month", F.date_trunc("MONTH", F.col("first_purchase_date")))
+        .withColumn(
+            "cohort_month",
+            F.date_trunc("MONTH", F.col("first_purchase_date"))
+        )
         .withColumn(
             "customer_tenure_days",
-            F.datediff(F.col("last_purchase_date"), F.col("first_purchase_date")),
+            F.datediff(
+                F.col("last_purchase_date"),
+                F.col("first_purchase_date")
+            ),
         )
         .withColumn(
             "is_repeat_customer",
-            F.when(F.col("total_transactions") > 1, F.lit(1.0)).otherwise(F.lit(0.0)),
+            F.when(repeat_buyer, F.lit(1.0))
+             .otherwise(F.lit(0.0)),
         )
         .withColumn(
             "repeat_status",
-            F.when(F.col("total_transactions") > 1, F.lit("Repeat Buyer"))
+            F.when(repeat_buyer, F.lit("Repeat Buyer"))
              .otherwise(F.lit("One-Time Buyer")),
         )
-        .withColumn("freq_pct", F.percent_rank().over(Window.orderBy("total_transactions")))
-        .withColumn("ltv_pct", F.percent_rank().over(Window.orderBy("lifetime_value")))
-        .withColumn("units_pct", F.percent_rank().over(Window.orderBy("total_units_purchased")))
-        .withColumn("recency_pct", F.percent_rank().over(Window.orderBy("last_purchase_date")))
+        .withColumn(
+            "freq_pct",
+            F.percent_rank().over(Window.orderBy("total_transactions"))
+        )
+        .withColumn(
+            "ltv_pct",
+            F.percent_rank().over(Window.orderBy("lifetime_value"))
+        )
+        .withColumn(
+            "units_pct",
+            F.percent_rank().over(Window.orderBy("total_units_purchased"))
+        )
+        .withColumn(
+            "recency_pct",
+            F.percent_rank().over(Window.orderBy("last_purchase_date"))
+        )
     )
+
+    # Step 4: Calculate behavioral loyalty score
 
     scored = base.withColumn(
         "loyalty_score",
@@ -797,15 +872,29 @@ def gold_customer_analytics():
         ),
     )
 
+    # Step 5: Assign loyalty tiers and customer segments
+
     return (
         scored.withColumn(
             "loyalty_tier",
-            F.when(F.col("total_transactions") == 1, F.lit("4. One-Time Buyer"))
-             .when(F.col("loyalty_score") >= 75.0, F.lit("1. Champion Loyal"))
-             .when(F.col("loyalty_score") >= 50.0, F.lit("2. Core Loyal"))
-             .otherwise(F.lit("3. Developing Repeat")),
+            F.when(
+                F.col("is_repeat_customer") == 0,
+                F.lit("4. One-Time Buyer")
+            )
+            .when(
+                F.col("loyalty_score") >= 75.0,
+                F.lit("1. Champion Loyal")
+            )
+            .when(
+                F.col("loyalty_score") >= 50.0,
+                F.lit("2. Core Loyal")
+            )
+            .otherwise(F.lit("3. Developing Repeat")),
         )
-        .withColumn("customer_segment", F.col("loyalty_tier"))
+        .withColumn(
+            "customer_segment",
+            F.col("loyalty_tier")
+        )
         .withColumn(
             "ltv_spend_bucket",
             F.when(F.col("lifetime_value") < 10, F.lit("1. Under $10"))
