@@ -69,12 +69,8 @@ targets:
     permissions:
       - service_principal_name: ${var.sp_app_id}
         level: CAN_MANAGE
-      - user_name: "harshnandal115@gmail.com"
-        level: CAN_MANAGE
-      - user_name: "chaudhariprathamesh22@gmail.com"
-        level: CAN_MANAGE
       - group_name: "data_engineers"
-        level: CAN_VIEW
+        level: CAN_MANAGE
 
   prod:
     mode: production
