@@ -154,3 +154,7 @@ try:
     print(f"MongoDB extract complete (Run={RUN_TS}) | customers={cust_cnt} | products={prod_cnt}")
 finally:
     client.close()
+
+# COMMAND ----------
+
+
