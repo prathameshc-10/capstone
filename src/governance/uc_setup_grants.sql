@@ -59,6 +59,35 @@ TO `data_engineers`;
 GRANT SELECT ON maven_dev.gold.dim_store
 TO `data_engineers`;
 
+-- M-106 Operational Monitoring
+
+GRANT USE SCHEMA ON SCHEMA maven_dev.operations
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_cost_usage
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_job_runs
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_job_task_runs
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_pipeline_runs
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_data_freshness
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ops_dq_rule_results
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ldp_batch_event_log
+TO `data_engineers`;
+
+GRANT SELECT ON TABLE maven_dev.operations.ldp_streaming_event_log
+TO `data_engineers`;
+
 
 -- ============================================================================
 -- 4. DATA ANALYSTS
