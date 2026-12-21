@@ -1,0 +1,2940 @@
+{
+  "datasets": [
+    {
+      "name": "flows",
+      "displayName": "Sales and returns by month, product and store",
+      "queryLines": [
+        "WITH flows AS (\n",
+        " SELECT transaction_date AS dt, product_id, store_id, sales_region, quantity AS sold, net_sales AS revenue, 0 AS refunded_units, 0.0 AS amount, 0 AS lines\n",
+        " FROM maven_dev.gold.fact_sales\n",
+        " UNION ALL\n",
+        " SELECT return_date, product_id, store_id, sales_region, 0, 0.0, return_quantity, return_value, 1\n",
+        " FROM maven_dev.gold.fact_returns\n",
+        ")\n",
+        "SELECT date_format(f.dt,'yyyy-MM') AS period_label, year(f.dt) AS sale_year, f.sales_region AS region,\n",
+        " p.product_family AS family, p.product_category AS category, p.product_brand AS brand,\n",
+        " f.product_id, concat(p.product_name,' · ',cast(f.product_id as string)) AS product, s.store_name AS store, s.store_type AS store_format,\n",
+        " sum(f.sold) AS sold, sum(f.revenue) AS revenue, sum(f.refunded_units) AS returned, sum(f.amount) AS amount, sum(f.lines) AS return_lines\n",
+        "FROM flows f LEFT JOIN maven_dev.gold.dim_product p ON f.product_id=p.product_id\n",
+        "LEFT JOIN maven_dev.gold.dim_store s ON f.store_id=s.store_id\n",
+        "GROUP BY ALL\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_rate",
+          "description": "Unit return rate",
+          "expression": "CASE\r\n    WHEN SUM(`sold`) > 0\r\n    THEN ROUND(100.0 * SUM(`returned`) / SUM(`sold`), 2)\r\n    ELSE 0.0\r\nEND"
+        },
+        {
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
+        },
+        {
+          "displayName": "metric_returned",
+          "description": "Units returned",
+          "expression": "SUM(`returned`)"
+        },
+        {
+          "displayName": "metric_sold",
+          "description": "Units sold",
+          "expression": "SUM(`sold`)"
+        },
+        {
+          "displayName": "metric_products",
+          "description": "Products returned",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`product_id`,NULL))"
+        },
+        {
+          "displayName": "metric_per",
+          "description": "Value per returned unit",
+          "expression": "SUM(`amount`)/NULLIF(SUM(`returned`),0)"
+        },
+        {
+          "displayName": "metric_share",
+          "description": "Returns / net sales",
+          "expression": "100.0*SUM(`amount`)/NULLIF(SUM(`revenue`),0)"
+        },
+        {
+          "displayName": "metric_lines",
+          "description": "Return lines",
+          "expression": "SUM(`return_lines`)"
+        },
+        {
+          "displayName": "metric_stores",
+          "description": "Stores with returns",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`store`,NULL))"
+        }
+      ]
+    },
+    {
+      "name": "ranking",
+      "displayName": "Product Pareto · full history",
+      "queryLines": [
+        "WITH totals AS (\n",
+        " SELECT r.product_id, max(p.product_name) AS product, max(p.product_category) AS category,\n",
+        " sum(r.return_quantity) AS returned, round(sum(r.return_value),2) AS amount\n",
+        " FROM maven_dev.gold.fact_returns r LEFT JOIN maven_dev.gold.dim_product p ON r.product_id=p.product_id\n",
+        " GROUP BY r.product_id\n",
+        "), ranks AS (\n",
+        " SELECT *, row_number() OVER(ORDER BY amount DESC,product_id) AS place,\n",
+        " sum(amount) OVER(ORDER BY amount DESC,product_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running,\n",
+        " sum(amount) OVER() AS total FROM totals\n",
+        ")\n",
+        "SELECT *, 100*running/nullif(total,0) AS cumulative,\n",
+        " IF(running-amount<0.8*total,1,0) AS in_core,\n",
+        " IF(place<=10,amount,0) AS top_amount,\n",
+        " concat(lpad(cast(place AS STRING),4,'0'),'  ',product) AS label\n",
+        "FROM ranks ORDER BY place\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
+        },
+        {
+          "displayName": "metric_products",
+          "description": "Products returned",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`product_id`,NULL))"
+        },
+        {
+          "displayName": "metric_core",
+          "description": "Products to reach 80%",
+          "expression": "SUM(`in_core`)"
+        },
+        {
+          "displayName": "metric_top",
+          "description": "Top 10 share",
+          "expression": "100.0*SUM(`top_amount`)/NULLIF(SUM(`amount`),0)"
+        },
+        {
+          "displayName": "metric_peak",
+          "description": "Highest product value",
+          "expression": "MAX(`amount`)"
+        },
+        {
+          "displayName": "metric_cum",
+          "description": "Cumulative share",
+          "expression": "MAX(`cumulative`)"
+        }
+      ]
+    },
+    {
+      "name": "leaders",
+      "displayName": "Ten highest return values",
+      "queryLines": [
+        "SELECT * FROM (\n",
+        "WITH totals AS (\n",
+        " SELECT r.product_id, max(p.product_name) AS product, max(p.product_category) AS category,\n",
+        " sum(r.return_quantity) AS returned, round(sum(r.return_value),2) AS amount\n",
+        " FROM maven_dev.gold.fact_returns r LEFT JOIN maven_dev.gold.dim_product p ON r.product_id=p.product_id\n",
+        " GROUP BY r.product_id\n",
+        "), ranks AS (\n",
+        " SELECT *, row_number() OVER(ORDER BY amount DESC,product_id) AS place,\n",
+        " sum(amount) OVER(ORDER BY amount DESC,product_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running,\n",
+        " sum(amount) OVER() AS total FROM totals\n",
+        ")\n",
+        "SELECT *, 100*running/nullif(total,0) AS cumulative,\n",
+        " IF(running-amount<0.8*total,1,0) AS in_core,\n",
+        " IF(place<=10,amount,0) AS top_amount,\n",
+        " concat(lpad(cast(place AS STRING),4,'0'),'  ',product) AS label\n",
+        "FROM ranks ORDER BY place\n",
+        ") ranked WHERE place <= 10"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1",
+      "displayName": "Executive Summary",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm1",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     01 / 04\n# Returns at a glance\nTrack the value of returns alongside the share of sold units that came back. Select a year, region or product group to narrow the view."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "mm2",
+            "queries": [
+              {
+                "name": "filter1",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Year",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter1",
+                    "fieldName": "sale_year"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm3",
+            "queries": [
+              {
+                "name": "filter2",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "region",
+                      "expression": "`region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Sales region",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter2",
+                    "fieldName": "region"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm4",
+            "queries": [
+              {
+                "name": "filter3",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product family",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter3",
+                    "fieldName": "family"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm5",
+            "queries": [
+              {
+                "name": "filter4",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product category",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter4",
+                    "fieldName": "category"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm6",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Unit return rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Unit return rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E5E0FF",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#E5E0FF",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm7",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Return value"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Return value",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "$ {{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#CCF4E9",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#CCF4E9",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm8",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Units returned",
+                      "expression": "measure(metric_returned)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Units returned"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Units returned",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFE0D7",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFE0D7",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm9",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Units sold",
+                      "expression": "measure(metric_sold)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Units sold"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Units sold",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFEBC0",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFEBC0",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm10",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "period_label",
+                      "expression": "`period_label`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`period_label`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "frame": {
+                "showTitle": true,
+                "title": "Monthly return value ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "period_label",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 7,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm11",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Share of return value by family"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "family",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 9,
+            "width": 5,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm12",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    },
+                    {
+                      "name": "period_label",
+                      "expression": "`period_label`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`period_label`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Monthly unit return rate (%)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "period_label",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm13",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "region",
+                      "expression": "`region`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Return value by region ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 17,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm14",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**How to read the rate**  ·  Returned units divided by sold units in the selected period. Returns are recorded on the return date and may relate to earlier purchases."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 25,
+            "width": 12,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p2",
+      "displayName": "Category Mix",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm15",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     02 / 04\n# Which categories drive returns?\nCompare the dollar impact of returns with return rates. A high-volume category can lead in dollars while having a typical rate."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "mm16",
+            "queries": [
+              {
+                "name": "filter15",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Year",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter15",
+                    "fieldName": "sale_year"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm17",
+            "queries": [
+              {
+                "name": "filter16",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "region",
+                      "expression": "`region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Sales region",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter16",
+                    "fieldName": "region"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm18",
+            "queries": [
+              {
+                "name": "filter17",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product family",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter17",
+                    "fieldName": "family"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm19",
+            "queries": [
+              {
+                "name": "filter18",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product category",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter18",
+                    "fieldName": "category"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm20",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Products returned",
+                      "expression": "measure(metric_products)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Products returned"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Products returned",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E5E0FF",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#E5E0FF",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm21",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Return value"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Return value",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "$ {{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#CCF4E9",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#CCF4E9",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm22",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Value per returned unit"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Value per returned unit",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "$ {{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFE0D7",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFE0D7",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm23",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Returns / net sales",
+                      "expression": "measure(metric_share)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Returns / net sales"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Returns / net sales",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFEBC0",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFEBC0",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm24",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Return value by category ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 7,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm25",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    },
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Unit return rate by category (%)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 9,
+            "width": 5,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm26",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Units returned",
+                      "expression": "measure(metric_returned)"
+                    },
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Returned units by family"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Units returned",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "family",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm27",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
+                    },
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Value per returned unit ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Value per returned unit",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 17,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm28",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Data coverage**  ·  The source records product and store details without customer return reasons. Category comparisons show where returns occur. They cannot establish why."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 25,
+            "width": 12,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p3",
+      "displayName": "Regions & Stores",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm29",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     03 / 04\n# Where are returns concentrated?\nSelect a region to compare its stores. Use the unit rate to account for differences in sales volume."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "mm30",
+            "queries": [
+              {
+                "name": "filter29",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Year",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter29",
+                    "fieldName": "sale_year"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm31",
+            "queries": [
+              {
+                "name": "filter30",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "region",
+                      "expression": "`region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Sales region",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter30",
+                    "fieldName": "region"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm32",
+            "queries": [
+              {
+                "name": "filter31",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "family",
+                      "expression": "`family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product family",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter31",
+                    "fieldName": "family"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm33",
+            "queries": [
+              {
+                "name": "filter32",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Product category",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter32",
+                    "fieldName": "category"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm34",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Stores with returns",
+                      "expression": "measure(metric_stores)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Stores with returns"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Stores with returns",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E5E0FF",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#E5E0FF",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm35",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return lines",
+                      "expression": "measure(metric_lines)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Return lines"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Return lines",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#CCF4E9",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#CCF4E9",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm36",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Unit return rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Unit return rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFE0D7",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFE0D7",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm37",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Value per returned unit"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Value per returned unit",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "$ {{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFEBC0",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFEBC0",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm38",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    },
+                    {
+                      "name": "region",
+                      "expression": "`region`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Unit return rate by region (%)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 7,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm39",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "store_format",
+                      "expression": "`store_format`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Return value by store format"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "store_format",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 9,
+            "width": 5,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm40",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "store",
+                      "expression": "`store`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Store ranking by return value ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "store",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 6,
+            "height": 13
+          }
+        },
+        {
+          "widget": {
+            "name": "mm41",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
+                    },
+                    {
+                      "name": "store",
+                      "expression": "`store`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Store ranking by unit return rate (%)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "store",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 17,
+            "width": 6,
+            "height": 13
+          }
+        },
+        {
+          "widget": {
+            "name": "mm42",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Store comparison**  ·  Return lines count individual records. One line can include several units. A rate is blank when a selection has no units sold."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 30,
+            "width": 12,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p4",
+      "displayName": "Product Pareto",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm43",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     04 / 04\n# How many products account for 80%?\nAll visible regions and dates combined. Products are ranked by recorded return value. The curve adds one product at a time, starting with the largest."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "mm44",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Products returned",
+                      "expression": "measure(metric_products)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Products returned"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Products returned",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E5E0FF",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#E5E0FF",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm45",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Products to reach 80%",
+                      "expression": "measure(metric_core)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Products to reach 80%"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Products to reach 80%",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#CCF4E9",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#CCF4E9",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm46",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Top 10 share",
+                      "expression": "measure(metric_top)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Top 10 share"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Top 10 share",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFE0D7",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFE0D7",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm47",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Highest product value",
+                      "expression": "measure(metric_peak)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Highest product value"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Highest product value",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "$ {{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFEBC0",
+                "dark": "#182A43"
+              },
+              "widgetBorderColor": {
+                "light": "#FFEBC0",
+                "dark": "#30445F"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm48",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Cumulative share",
+                      "expression": "measure(metric_cum)"
+                    },
+                    {
+                      "name": "place",
+                      "expression": "`place`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`place`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Cumulative return value (%) by product rank"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "place",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Cumulative share",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm49",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "leaders",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "label",
+                      "expression": "`label`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Top 10 products by return value ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "label",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm50",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Reading the ranking**  ·  The 80% count includes the product that first takes cumulative value to the threshold. Product IDs keep similarly named items separate."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 29,
+            "width": 12,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "mm51",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "place",
+                      "expression": "`place`"
+                    },
+                    {
+                      "name": "product",
+                      "expression": "`product`"
+                    },
+                    {
+                      "name": "product_id",
+                      "expression": "`product_id`"
+                    },
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    },
+                    {
+                      "name": "returned",
+                      "expression": "`returned`"
+                    },
+                    {
+                      "name": "amount",
+                      "expression": "`amount`"
+                    },
+                    {
+                      "name": "cumulative",
+                      "expression": "ROUND(`cumulative`,2)"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`place`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Product ranking · all returned products",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "place",
+                    "displayName": "Rank",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "product",
+                    "displayName": "Product",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "product_id",
+                    "displayName": "ID",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "category",
+                    "displayName": "Category",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "returned",
+                    "displayName": "Units",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "amount",
+                    "displayName": "Return value ($)",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "cumulative",
+                    "displayName": "Cumulative (%)",
+                    "order": 6
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 12,
+            "height": 12
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#F2F3FA",
+        "dark": "#0B1220"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#131F32"
+      },
+      "widgetBorderColor": {
+        "light": "#DCE5F2",
+        "dark": "#263750"
+      },
+      "selectionColor": {
+        "light": "#5346C9",
+        "dark": "#8EA7FF"
+      },
+      "visualizationColors": [
+        "#5848CE",
+        "#00A591",
+        "#FF765C",
+        "#EDAC30",
+        "#3684DC",
+        "#CE5099",
+        "#415284",
+        "#88C851",
+        "#A781E1",
+        "#FF9555"
+      ],
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
+      "widgetPadding": 14,
+      "widgetMargin": 10,
+      "widgetCornerRadius": 16,
+      "widgetShadow": 5,
+      "fontSettings": {
+        "base": {
+          "fontFamily": "Inter"
+        },
+        "widgetTitle": {
+          "fontWeight": 650
+        }
+      },
+      "visualizationColorMappings": [
+        {
+          "value": "Food",
+          "color": "#5848CE"
+        },
+        {
+          "value": "Drink",
+          "color": "#00A591"
+        },
+        {
+          "value": "Non-Consumable",
+          "color": "#FF765C"
+        }
+      ]
+    },
+    "applyModeEnabled": false
+  }
+}

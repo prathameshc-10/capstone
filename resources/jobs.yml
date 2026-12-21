@@ -1,0 +1,178 @@
+resources:
+  jobs:
+    job_maven_master_orchestrator:
+      name: "job_maven_master_orchestrator_${var.env}"
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      timeout_seconds: 3600
+      tags:
+        project: "maven_market"
+        environment: ${var.env}
+        workflow_role: "master_orchestrator"
+        cost_center: "retail_analytics"
+        owner: "data_engineers"
+        managed_by: "dab"
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: ${var.sla_duration_sec}
+
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+          - ${var.alert_email_2}
+        on_duration_warning_threshold_exceeded:
+          - ${var.alert_email}
+          - ${var.alert_email_2}
+
+      parameters:
+        - name: env
+          default: ${var.env}
+        - name: catalog
+          default: ${var.catalog}
+
+      environments:
+        - environment_key: mongo_env
+          spec:
+            client: "1"
+            dependencies:
+              - pymongo
+
+      tasks:
+        - task_key: land_mongodb_master
+          environment_key: mongo_env
+          max_retries: 2
+          min_retry_interval_millis: 30000
+          retry_on_timeout: true
+          timeout_seconds: 900
+          notebook_task:
+            notebook_path: ../src/ingestion/mongodb_ingest.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              storage_account: ${var.storage_account}
+              container: ${var.container}
+              secret_scope: ${var.secret_scope}
+
+        - task_key: land_kafka_events
+          environment_key: mongo_env
+          max_retries: 2
+          min_retry_interval_millis: 30000
+          retry_on_timeout: true
+          timeout_seconds: 900
+          notebook_task:
+            notebook_path: ../src/ingestion/land_kafka_to_adls.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              storage_account: ${var.storage_account}
+              container: ${var.container}
+              secret_scope: ${var.secret_scope}
+              trigger_mode: "available_now"
+
+        - task_key: run_batch_medallion_pipeline
+          depends_on:
+            - task_key: land_mongodb_master
+          max_retries: 1
+          timeout_seconds: 1800
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.ldp_maven_batch_medallion.id}
+            full_refresh: false
+
+        - task_key: run_streaming_medallion_pipeline
+          depends_on:
+            - task_key: land_kafka_events
+            - task_key: run_batch_medallion_pipeline
+          max_retries: 1
+          timeout_seconds: 1800
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.ldp_maven_streaming_medallion.id}
+            full_refresh: false
+
+        - task_key: refresh_semantic_views
+          depends_on:
+            - task_key: run_streaming_medallion_pipeline
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/Semantic/gold_semantic_views.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              catalog: "{{job.parameters.catalog}}"
+
+        - task_key: run_reconciliation_checks
+          depends_on:
+            - task_key: refresh_semantic_views
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/operations/reconciliation.ipynb
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              fail_on_error: "true"
+              run_id: "{{job.run_id}}"
+
+        - task_key: collect_operational_telemetry
+          depends_on:
+            - task_key: run_reconciliation_checks
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/operations/collect_telemetry.ipynb
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              mode: "collect"
+
+        - task_key: check_sla_and_quarantine_gate
+          depends_on:
+            - task_key: collect_operational_telemetry
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.collect_operational_telemetry.values.sla_breach}}"
+            right: "false"
+
+        - task_key: log_sla_breach_incident
+          depends_on:
+            - task_key: check_sla_and_quarantine_gate
+              outcome: "false"
+          notebook_task:
+            notebook_path: ../src/operations/collect_telemetry.ipynb
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              mode: "log_incident"
+
+        - task_key: run_post_deploy_smoke_tests
+          depends_on:
+            - task_key: check_sla_and_quarantine_gate
+              outcome: "true"
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/operations/smoke_checks.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              catalog: "{{job.parameters.catalog}}"
+
+    job_maven_smoke_test:
+      name: "job_maven_smoke_test_${var.env}"
+      max_concurrent_runs: 1
+      timeout_seconds: 600
+      tags:
+        project: "maven_market"
+        environment: ${var.env}
+        workflow_role: "post_deploy_smoke_test"
+        cost_center: "retail_analytics"
+        owner: "data_engineers"
+        managed_by: "dab"
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+      parameters:
+        - name: env
+          default: ${var.env}
+        - name: catalog
+          default: ${var.catalog}
+      tasks:
+        - task_key: run_smoke_checks
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: ../src/operations/smoke_checks.py
+            base_parameters:
+              env: "{{job.parameters.env}}"
+              catalog: "{{job.parameters.catalog}}"

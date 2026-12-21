@@ -1,0 +1,83 @@
+# Placeholder for pipelines.yml
+resources:
+  pipelines:
+    ldp_maven_batch_medallion:
+      name: "ldp_maven_batch_medallion_${var.env}"
+      catalog: ${var.catalog}
+      schema: bronze
+      serverless: true
+      photon: true
+      channel: CURRENT
+      tags:
+        project: "maven_market"
+        environment: ${var.env}
+        pipeline_type: "batch_medallion"
+        cost_center: "retail_analytics"
+        owner: "data_engineers"
+        managed_by: "dab"
+      event_log:
+        catalog: ${var.catalog}
+        schema: operations
+        name: "ldp_batch_event_log"
+      configuration:
+        maven.env: ${var.env}
+        catalog: ${var.catalog}
+        bronze_schema: "bronze"
+        silver_schema: "silver"
+        gold_schema: "gold"
+        maven.storage_account: ${var.storage_account}
+        maven.container: ${var.container}
+      libraries:
+        - notebook:
+            path: ../src/pipelines/ldp_maven_batch_medallion/bronze_batch.py
+        - notebook:
+            path: ../src/pipelines/ldp_maven_batch_medallion/silver_batch.py
+        - notebook:
+            path: ../src/pipelines/ldp_maven_batch_medallion/gold_batch.py
+      notifications:
+        - email_recipients:
+            - ${var.alert_email}
+            - ${var.alert_email_2}
+          alerts:
+            - "on-update-failure"
+            - "on-update-fatal-failure"
+
+    ldp_maven_streaming_medallion:
+      name: "ldp_maven_streaming_medallion_${var.env}"
+      catalog: ${var.catalog}
+      schema: bronze
+      serverless: true
+      photon: true
+      channel: CURRENT
+      tags:
+        project: "maven_market"
+        environment: ${var.env}
+        pipeline_type: "streaming_medallion"
+        cost_center: "retail_analytics"
+        owner: "data_engineers"
+        managed_by: "dab"
+      event_log:
+        catalog: ${var.catalog}
+        schema: operations
+        name: "ldp_streaming_event_log"
+      configuration:
+        maven.env: ${var.env}
+        catalog: ${var.catalog}
+        bronze_schema: "bronze"
+        silver_schema: "silver"
+        gold_schema: "gold"
+        maven.storage_account: ${var.storage_account}
+        maven.container: ${var.container}
+      libraries:
+        - notebook:
+            path: ../src/pipelines/ldp_maven_streaming_medallion/bronze_streaming.py
+        - notebook:
+            path: ../src/pipelines/ldp_maven_streaming_medallion/silver_streaming.py
+        - notebook:
+            path: ../src/pipelines/ldp_maven_streaming_medallion/gold_streaming.py
+      notifications:
+        - email_recipients:
+            - ${var.alert_email}
+          alerts:
+            - "on-update-failure"
+            - "on-update-fatal-failure"
