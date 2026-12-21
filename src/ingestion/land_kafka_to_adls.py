@@ -122,3 +122,7 @@ else:
             print(f"Stopping stream: {q.name or q.id}")
             q.stop()
         print("All Kafka landing streams stopped cleanly.")
+
+# COMMAND ----------
+
+

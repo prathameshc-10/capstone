@@ -611,3 +611,7 @@ display(df_rets.filter(
     | F.expr("try_cast(product_id AS INT)").isNull()
     | (F.expr("try_cast(product_id AS INT)") <= 0)
 ).limit(10))
+
+# COMMAND ----------
+
+
