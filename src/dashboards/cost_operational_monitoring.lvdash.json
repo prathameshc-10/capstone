@@ -44,13 +44,13 @@
       "queryLines": [
         "WITH tasks AS (\n",
         "SELECT workspace_id,env,job_id,job_run_id,\n",
-        " count_if(run_status IN ('FAILED','ERROR')) AS task_errors,\n",
-        " concat_ws(', ',sort_array(collect_set(IF(run_status IN ('FAILED','ERROR'),task_key,NULL)))) AS failed_tasks,\n",
+        " count_if(run_status IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED')) AS task_errors,\n",
+        " concat_ws(', ',sort_array(collect_set(IF(run_status IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'),task_key,NULL)))) AS failed_tasks,\n",
         " count(task_key)-count(distinct task_key) AS repeats\n",
         "FROM maven_dev.operations.ops_job_task_runs GROUP BY ALL)\n",
         "SELECT j.env, date(j.started_at) AS day,j.started_at, j.job_name AS job, j.run_id, j.trigger_type,\n",
         " j.run_status AS status, j.termination_code, round(j.duration_sec/60.0,2) AS minutes,\n",
-        " IF(j.run_status='SUCCEEDED',j.ended_at,NULL) AS success_time,\n",
+        " IF(j.run_status IN ('SUCCEEDED','SUCCESS'),j.ended_at,NULL) AS success_time,\n",
         " t.task_errors,t.failed_tasks,t.repeats\n",
         "FROM maven_dev.operations.ops_job_runs j LEFT JOIN tasks t\n",
         "ON j.workspace_id=t.workspace_id AND j.job_id=t.job_id AND j.env=t.env AND j.run_id=t.job_run_id\n"
@@ -64,17 +64,17 @@
         {
           "displayName": "metric_fail",
           "description": "Failed runs",
-          "expression": "COUNT_IF(`status` IN ('FAILED','ERROR'))"
+          "expression": "COUNT_IF(`status` IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'))"
         },
         {
           "displayName": "metric_ok",
           "description": "Success rate",
-          "expression": "100.0*COUNT_IF(`status`='SUCCEEDED')/NULLIF(COUNT(1),0)"
+          "expression": "100.0*COUNT_IF(`status` IN ('SUCCEEDED','SUCCESS'))/NULLIF(COUNT(1),0)"
         },
         {
           "displayName": "metric_bad",
           "description": "Failure rate",
-          "expression": "100.0*COUNT_IF(`status` IN ('FAILED','ERROR'))/NULLIF(COUNT(1),0)"
+          "expression": "100.0*COUNT_IF(`status` IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'))/NULLIF(COUNT(1),0)"
         },
         {
           "displayName": "metric_dur",
@@ -102,12 +102,35 @@
       "name": "ops2",
       "displayName": "Declarative Pipelines",
       "queryLines": [
-        "SELECT env,date(started_at) AS day, started_at, pipeline_name AS pipeline, update_id,\n",
-        " run_status AS status,latest_state AS state,round(duration_sec/60.0,2) AS minutes,\n",
-        " total_output_rows AS output_rows,\n",
-        " IF(run_status='COMPLETED',round(total_output_rows/nullif(duration_sec,0),2),NULL) AS rows_sec,\n",
-        " collected_at\n",
-        "FROM maven_dev.operations.ops_pipeline_runs\n"
+        "WITH logs AS (\n",
+        " SELECT origin.update_id AS uid, origin.flow_name AS flow_name, timestamp AS event_ts,\n",
+        " get_json_object(details,'$.flow_progress.status') AS flow_state\n",
+        " FROM maven_dev.operations.ldp_batch_event_log WHERE event_type='flow_progress'\n",
+        " UNION ALL\n",
+        " SELECT origin.update_id, origin.flow_name, timestamp, get_json_object(details,'$.flow_progress.status')\n",
+        " FROM maven_dev.operations.ldp_streaming_event_log WHERE event_type='flow_progress'\n",
+        "), latest AS (\n",
+        " SELECT uid, flow_name, max_by(flow_state,event_ts) AS flow_state\n",
+        " FROM logs WHERE flow_name IS NOT NULL AND flow_state IS NOT NULL GROUP BY uid, flow_name\n",
+        "), progress AS (\n",
+        " SELECT uid, count(*) AS observed_flows, count_if(flow_state='COMPLETED') AS completed_flows,\n",
+        " count_if(flow_state='FAILED') AS failed_flows FROM latest GROUP BY uid\n",
+        "), checks AS (\n",
+        " SELECT env,pipeline_name,update_id,sum(failed_records) AS failed_checks,\n",
+        " sum(total_records) AS evaluations FROM maven_dev.operations.ops_dq_rule_results\n",
+        " GROUP BY env,pipeline_name,update_id\n",
+        ")\n",
+        "SELECT p.env,date(p.started_at) AS day,p.started_at,p.pipeline_name AS pipeline,p.update_id,\n",
+        " p.run_status AS status,coalesce(p.latest_state,p.run_status,'UNKNOWN') AS state,\n",
+        " round(p.duration_sec/60.0,2) AS minutes,p.total_output_rows AS output_rows,\n",
+        " IF(p.run_status='COMPLETED',round(p.total_output_rows/nullif(p.duration_sec,0),2),NULL) AS rows_sec,\n",
+        " p.collected_at, p.ended_at, f.observed_flows, f.completed_flows, f.failed_flows, q.failed_checks, q.evaluations,\n",
+        " CASE WHEN p.error_message IS NOT NULL THEN\n",
+        " coalesce(nullif(regexp_extract(p.error_message,'[A-Z][A-Z0-9_]{2,}_[A-Z0-9_]+',0),''),'See update log')\n",
+        " WHEN p.run_status='FAILED' THEN 'See update log' END AS error_code\n",
+        "FROM maven_dev.operations.ops_pipeline_runs p\n",
+        "LEFT JOIN progress f ON f.uid=p.update_id\n",
+        "LEFT JOIN checks q ON p.env=q.env AND p.pipeline_name=q.pipeline_name AND p.update_id=q.update_id"
       ],
       "columns": [
         {
@@ -139,6 +162,26 @@
           "displayName": "metric_output",
           "description": "Output rows",
           "expression": "SUM(`output_rows`)"
+        },
+        {
+          "displayName": "pipeline_metric_0",
+          "description": "Success rate",
+          "expression": "100.0*COUNT_IF(`status`='COMPLETED')/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "pipeline_metric_1",
+          "description": "Failure rate",
+          "expression": "100.0*COUNT_IF(`status`='FAILED')/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "pipeline_metric_2",
+          "description": "Last success",
+          "expression": "MAX(IF(`status`='COMPLETED',`ended_at`,NULL))"
+        },
+        {
+          "displayName": "pipeline_metric_3",
+          "description": "Failed checks",
+          "expression": "SUM(`failed_checks`)"
         }
       ]
     },
@@ -181,6 +224,19 @@
           "expression": "MAX(`overdue_min`)"
         }
       ]
+    },
+    {
+      "name": "pipeline_rules",
+      "displayName": "Pipeline quality by update and rule",
+      "queryLines": [
+        "SELECT p.env, date(p.started_at) AS day, p.pipeline_name AS pipeline,\n",
+        " coalesce(p.latest_state,p.run_status,'UNKNOWN') AS state, p.update_id,\n",
+        " r.dataset_name, r.expectation_name, r.severity, r.failed_records, r.total_records,\n",
+        " round(100.0*r.passed_records/nullif(r.total_records,0),2) AS pass_pct, r.event_timestamp\n",
+        "FROM maven_dev.operations.ops_dq_rule_results r\n",
+        "INNER JOIN maven_dev.operations.ops_pipeline_runs p\n",
+        " ON p.env=r.env AND p.pipeline_name=r.pipeline_name AND p.update_id=r.update_id"
+      ]
     }
   ],
   "pages": [
@@ -197,7 +253,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   COST & OPERATIONS     •     01 / 04\n# Where does the budget go?\nCompare daily usage with estimated spend. Select a service to see the jobs, pipelines or shared resources behind it."
+                    "## Where is compute spend concentrated?\nCompare daily compute usage with estimated spend. Select a service to identify its most expensive workloads."
                   ],
                   "fields": []
                 }
@@ -218,7 +274,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -258,7 +314,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -300,7 +356,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -342,7 +398,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -384,7 +440,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -428,26 +484,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -473,7 +529,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Usage · DBUs"
+                "title": "Usage (DBUs)"
               },
               "data": {
                 "queryName": "main_query"
@@ -494,20 +550,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -533,7 +589,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "DBUs without cost"
+                "title": "Unpriced DBUs"
               },
               "data": {
                 "queryName": "main_query"
@@ -554,20 +610,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -607,20 +663,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -669,7 +725,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Date"
                 },
                 "y": {
                   "fieldName": "Estimated cost",
@@ -678,16 +735,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Estimated cost"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -727,22 +785,24 @@
                   "fieldName": "Estimated cost",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Estimated cost"
                 },
                 "color": {
                   "fieldName": "service",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Service"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -791,7 +851,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Estimated cost"
                 },
                 "y": {
                   "fieldName": "workload",
@@ -800,16 +861,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Workload"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 12
+            "height": 10
           }
         },
         {
@@ -858,7 +920,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Date"
                 },
                 "y": {
                   "fieldName": "Usage · DBUs",
@@ -867,16 +930,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Usage · DBUs"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 12
+            "height": 10
           }
         },
         {
@@ -977,9 +1041,9 @@
           },
           "position": {
             "x": 0,
-            "y": 29,
+            "y": 22,
             "width": 12,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -991,7 +1055,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Cost coverage**  ·  Estimates come from the Operations cost table. Positive usage with zero or missing cost is shown separately. Shared usage has no workload ID. Pipeline labels use the first eight ID characters."
+                    "**Metric notes**   ·   Costs are estimates in USD. Unpriced DBUs have a zero or missing cost. Shared usage has no workload ID."
                   ],
                   "fields": []
                 }
@@ -1000,9 +1064,9 @@
           },
           "position": {
             "x": 0,
-            "y": 39,
+            "y": 30,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -1022,7 +1086,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   COST & OPERATIONS     •     02 / 04\n# Which jobs need attention?\nSelect a job or an outcome to inspect the run history. Failed task names and termination codes appear alongside each run."
+                    "## Job reliability\nSelect a job and status to trace a failed run to its task names and termination code."
                   ],
                   "fields": []
                 }
@@ -1043,7 +1107,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -1083,7 +1147,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1125,7 +1189,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1167,7 +1231,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1209,7 +1273,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1251,20 +1315,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1312,20 +1376,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1365,20 +1429,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1426,20 +1490,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1488,7 +1552,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Date"
                 },
                 "y": {
                   "fieldName": "Job runs",
@@ -1497,16 +1562,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Job runs"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 12,
+            "y": 8,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1546,22 +1612,24 @@
                   "fieldName": "Job runs",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Job runs"
                 },
                 "color": {
                   "fieldName": "status",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Status"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 12,
+            "y": 8,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1610,7 +1678,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Task failures"
                 },
                 "y": {
                   "fieldName": "job",
@@ -1619,7 +1688,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Job"
                 },
                 "color": {
                   "fieldName": "job",
@@ -1628,16 +1698,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Job"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 20,
+            "y": 14,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1650,19 +1721,19 @@
                   "datasetName": "ops1",
                   "fields": [
                     {
-                      "name": "Mean duration (min)",
-                      "expression": "measure(metric_dur)"
+                      "name": "day",
+                      "expression": "`day`"
                     },
                     {
-                      "name": "job",
-                      "expression": "`job`"
+                      "name": "Minutes",
+                      "expression": "measure(metric_dur)"
                     }
                   ],
                   "disaggregated": false,
                   "orders": [
                     {
-                      "direction": "DESC",
-                      "expression": "measure(metric_dur)"
+                      "direction": "ASC",
+                      "expression": "`day`"
                     }
                   ]
                 }
@@ -1670,40 +1741,33 @@
             ],
             "spec": {
               "version": 3,
-              "widgetType": "bar",
+              "widgetType": "line",
               "frame": {
                 "showTitle": true,
-                "title": "Average run duration (minutes)"
+                "title": "Average job duration by start date (min)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Mean duration (min)",
+                  "fieldName": "day",
+                  "displayName": "Start date",
                   "scale": {
-                    "type": "quantitative"
+                    "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
                   }
                 },
                 "y": {
-                  "fieldName": "job",
+                  "fieldName": "Minutes",
+                  "displayName": "Minutes",
                   "scale": {
-                    "type": "categorical"
+                    "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
-                },
-                "color": {
-                  "fieldName": "job",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "legend": {
-                    "hide": true
                   }
                 }
               }
@@ -1711,9 +1775,9 @@
           },
           "position": {
             "x": 6,
-            "y": 20,
+            "y": 14,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1841,9 +1905,9 @@
           },
           "position": {
             "x": 0,
-            "y": 28,
+            "y": 20,
             "width": 12,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -1855,7 +1919,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Run definitions**  ·  Rates include cancellations in the denominator. Extra attempts count repeated task keys within a run as a retry estimate. Task metrics only cover attempts linked to a recorded job run."
+                    "**Run metrics** · Rates include all runs. Repeated task keys estimate retries. A blank task count means no matching task records."
                   ],
                   "fields": []
                 }
@@ -1864,9 +1928,9 @@
           },
           "position": {
             "x": 0,
-            "y": 38,
+            "y": 28,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1906,20 +1970,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1945,7 +2009,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Extra task attempts"
+                "title": "Est. retries"
               },
               "data": {
                 "queryName": "main_query"
@@ -1959,20 +2023,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 9,
+            "y": 6,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2012,20 +2076,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 9,
+            "y": 6,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2065,20 +2129,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 9,
+            "y": 6,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -2098,7 +2162,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   COST & OPERATIONS     •     03 / 04\n# How are pipeline updates progressing?\nReview update outcomes, waiting states and output volume. Filter by pipeline to inspect individual updates and processing speeds."
+                    "## Pipeline updates\nCompare completion, waiting states and output volume. Select a pipeline to inspect individual updates."
                   ],
                   "fields": []
                 }
@@ -2119,7 +2183,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -2130,6 +2194,19 @@
                 "name": "filter35",
                 "query": {
                   "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter35_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
                   "fields": [
                     {
                       "name": "env",
@@ -2152,6 +2229,10 @@
                   {
                     "queryName": "filter35",
                     "fieldName": "env"
+                  },
+                  {
+                    "queryName": "filter35_rules",
+                    "fieldName": "env"
                   }
                 ]
               }
@@ -2159,7 +2240,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -2172,6 +2253,19 @@
                 "name": "filter36",
                 "query": {
                   "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter36_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
                   "fields": [
                     {
                       "name": "day",
@@ -2194,6 +2288,10 @@
                   {
                     "queryName": "filter36",
                     "fieldName": "day"
+                  },
+                  {
+                    "queryName": "filter36_rules",
+                    "fieldName": "day"
                   }
                 ]
               }
@@ -2201,7 +2299,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -2214,6 +2312,19 @@
                 "name": "filter37",
                 "query": {
                   "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter37_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
                   "fields": [
                     {
                       "name": "pipeline",
@@ -2236,6 +2347,10 @@
                   {
                     "queryName": "filter37",
                     "fieldName": "pipeline"
+                  },
+                  {
+                    "queryName": "filter37_rules",
+                    "fieldName": "pipeline"
                   }
                 ]
               }
@@ -2243,7 +2358,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -2256,6 +2371,19 @@
                 "name": "filter38",
                 "query": {
                   "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "state",
+                      "expression": "`state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter38_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
                   "fields": [
                     {
                       "name": "state",
@@ -2278,6 +2406,10 @@
                   {
                     "queryName": "filter38",
                     "fieldName": "state"
+                  },
+                  {
+                    "queryName": "filter38_rules",
+                    "fieldName": "state"
                   }
                 ]
               }
@@ -2285,7 +2417,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -2327,20 +2459,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2380,20 +2512,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2433,20 +2565,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2472,7 +2604,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Waiting for resources"
+                "title": "Waiting for compute"
               },
               "data": {
                 "queryName": "main_query"
@@ -2486,20 +2618,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2548,7 +2680,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Date"
                 },
                 "y": {
                   "fieldName": "Updates",
@@ -2557,16 +2690,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Updates"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 8,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2606,22 +2740,24 @@
                   "fieldName": "Updates",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Updates"
                 },
                 "color": {
                   "fieldName": "state",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Latest state"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 8,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2634,19 +2770,19 @@
                   "datasetName": "ops2",
                   "fields": [
                     {
-                      "name": "Minutes",
-                      "expression": "measure(metric_dur)"
+                      "name": "day",
+                      "expression": "`day`"
                     },
                     {
-                      "name": "pipeline",
-                      "expression": "`pipeline`"
+                      "name": "Minutes",
+                      "expression": "measure(metric_dur)"
                     }
                   ],
                   "disaggregated": false,
                   "orders": [
                     {
-                      "direction": "DESC",
-                      "expression": "measure(metric_dur)"
+                      "direction": "ASC",
+                      "expression": "`day`"
                     }
                   ]
                 }
@@ -2654,40 +2790,33 @@
             ],
             "spec": {
               "version": 3,
-              "widgetType": "bar",
+              "widgetType": "line",
               "frame": {
                 "showTitle": true,
-                "title": "Completed update duration (minutes)"
+                "title": "Average completed update duration by date (min)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Minutes",
+                  "fieldName": "day",
+                  "displayName": "Start date",
                   "scale": {
-                    "type": "quantitative"
+                    "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
                   }
                 },
                 "y": {
-                  "fieldName": "pipeline",
+                  "fieldName": "Minutes",
+                  "displayName": "Minutes",
                   "scale": {
-                    "type": "categorical"
+                    "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
-                },
-                "color": {
-                  "fieldName": "pipeline",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "legend": {
-                    "hide": true
                   }
                 }
               }
@@ -2695,9 +2824,9 @@
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 14,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2746,7 +2875,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Output rows"
                 },
                 "y": {
                   "fieldName": "pipeline",
@@ -2755,7 +2885,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Pipeline"
                 },
                 "color": {
                   "fieldName": "pipeline",
@@ -2764,16 +2895,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Pipeline"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 14,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2798,6 +2930,26 @@
                       "expression": "`state`"
                     },
                     {
+                      "name": "error_code",
+                      "expression": "`error_code`"
+                    },
+                    {
+                      "name": "failed_checks",
+                      "expression": "`failed_checks`"
+                    },
+                    {
+                      "name": "completed_flows",
+                      "expression": "`completed_flows`"
+                    },
+                    {
+                      "name": "observed_flows",
+                      "expression": "`observed_flows`"
+                    },
+                    {
+                      "name": "failed_flows",
+                      "expression": "`failed_flows`"
+                    },
+                    {
                       "name": "minutes",
                       "expression": "`minutes`"
                     },
@@ -2810,12 +2962,12 @@
                       "expression": "`rows_sec`"
                     },
                     {
-                      "name": "collected_at",
-                      "expression": "`collected_at`"
-                    },
-                    {
                       "name": "update_id",
                       "expression": "`update_id`"
+                    },
+                    {
+                      "name": "collected_at",
+                      "expression": "`collected_at`"
                     }
                   ],
                   "disaggregated": true,
@@ -2832,7 +2984,7 @@
               "version": 2,
               "widgetType": "table",
               "frame": {
-                "title": "Update history and output",
+                "title": "Update history · flow progress, quality and incident codes",
                 "showTitle": true
               },
               "encodings": {
@@ -2849,33 +3001,58 @@
                   },
                   {
                     "fieldName": "state",
-                    "displayName": "Latest state",
+                    "displayName": "State",
                     "order": 2
+                  },
+                  {
+                    "fieldName": "error_code",
+                    "displayName": "Error code",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "failed_checks",
+                    "displayName": "Failed checks",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "completed_flows",
+                    "displayName": "Flows complete",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "observed_flows",
+                    "displayName": "Flows observed",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "failed_flows",
+                    "displayName": "Flows failed",
+                    "order": 7
                   },
                   {
                     "fieldName": "minutes",
                     "displayName": "Minutes",
-                    "order": 3
+                    "order": 8
                   },
                   {
                     "fieldName": "output_rows",
-                    "displayName": "Output rows",
-                    "order": 4
+                    "displayName": "Rows",
+                    "order": 9
                   },
                   {
                     "fieldName": "rows_sec",
                     "displayName": "Rows/sec",
-                    "order": 5
-                  },
-                  {
-                    "fieldName": "collected_at",
-                    "displayName": "Collected",
-                    "order": 6
+                    "order": 10
                   },
                   {
                     "fieldName": "update_id",
                     "displayName": "Update ID",
-                    "order": 7
+                    "order": 11
+                  },
+                  {
+                    "fieldName": "collected_at",
+                    "displayName": "Collected",
+                    "order": 12
                   }
                 ]
               }
@@ -2883,9 +3060,9 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 20,
             "width": 12,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -2897,7 +3074,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Pipeline coverage**  ·  Status reflects the last collection. Waiting updates may no longer be waiting. Throughput uses completed updates with positive duration. The run table does not contain expectation-level results."
+                    "**Coverage** · Rates include all updates. Flow counts use the last recorded status per observed flow. Blank quality values mean no reported result. Use the update ID to inspect the full error log."
                   ],
                   "fields": []
                 }
@@ -2906,9 +3083,358 @@
           },
           "position": {
             "x": 0,
-            "y": 35,
+            "y": 36,
             "width": 12,
-            "height": 3
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_0",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Success rate",
+                      "expression": "measure(pipeline_metric_0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Success rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Success rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Failure rate",
+                      "expression": "measure(pipeline_metric_1)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failure rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failure rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_2",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Last success",
+                      "expression": "measure(pipeline_metric_2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Last success"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Last success",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_3",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Failed checks",
+                      "expression": "measure(pipeline_metric_3)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failed checks"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failed checks",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm_pipeline_rules",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    },
+                    {
+                      "name": "dataset_name",
+                      "expression": "`dataset_name`"
+                    },
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "failed_records",
+                      "expression": "`failed_records`"
+                    },
+                    {
+                      "name": "total_records",
+                      "expression": "`total_records`"
+                    },
+                    {
+                      "name": "pass_pct",
+                      "expression": "`pass_pct`"
+                    },
+                    {
+                      "name": "event_timestamp",
+                      "expression": "`event_timestamp`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`failed_records`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Quality by dataset and rule · highest failure counts first",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "pipeline",
+                    "displayName": "Pipeline",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "dataset_name",
+                    "displayName": "Dataset",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "expectation_name",
+                    "displayName": "Rule",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "failed_records",
+                    "displayName": "Failed",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "total_records",
+                    "displayName": "Checked",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "pass_pct",
+                    "displayName": "Pass (%)",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "event_timestamp",
+                    "displayName": "Event time",
+                    "order": 7
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID",
+                    "order": 8
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 12,
+            "height": 8
           }
         }
       ],
@@ -2928,7 +3454,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   COST & OPERATIONS     •     04 / 04\n# Which tables missed their target?\nReview the latest recorded check for each table. A future timestamp needs investigation even when the original health flag is green."
+                    "## Which tables missed their freshness target?\nReview the most recent check for each table. Future timestamps may indicate a clock or source data issue."
                   ],
                   "fields": []
                 }
@@ -2949,7 +3475,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -2989,7 +3515,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -3031,7 +3557,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -3073,7 +3599,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -3115,7 +3641,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -3157,20 +3683,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -3210,20 +3736,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#FCE2E7",
+                "dark": "#482735"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -3263,20 +3789,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -3316,20 +3842,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -3378,7 +3904,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Overdue minutes"
                 },
                 "y": {
                   "fieldName": "dataset",
@@ -3387,16 +3914,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Table"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 12
+            "height": 10
           }
         },
         {
@@ -3436,22 +3964,24 @@
                   "fieldName": "Monitored tables",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Monitored tables"
                 },
                 "color": {
                   "fieldName": "status",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Status"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 12
+            "height": 10
           }
         },
         {
@@ -3494,7 +4024,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Layer"
                 },
                 "y": {
                   "fieldName": "Target breaches",
@@ -3503,7 +4034,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Target breaches"
                 },
                 "color": {
                   "fieldName": "layer",
@@ -3512,16 +4044,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Layer"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 21,
+            "y": 16,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -3570,7 +4103,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Monitored tables"
                 },
                 "y": {
                   "fieldName": "layer",
@@ -3579,7 +4113,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Layer"
                 },
                 "color": {
                   "fieldName": "layer",
@@ -3588,16 +4123,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Layer"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 21,
+            "y": 16,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -3707,9 +4243,9 @@
           },
           "position": {
             "x": 0,
-            "y": 29,
+            "y": 22,
             "width": 12,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -3721,7 +4257,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Freshness clock**  ·  Age is measured at check time. The table shows the recorded timestamp and the target in minutes. A future timestamp means the record was dated after its check."
+                    "**Metric notes**   ·   Age is measured at check time. Minutes overdue show how far the data exceeded its freshness target."
                   ],
                   "fields": []
                 }
@@ -3730,9 +4266,9 @@
           },
           "position": {
             "x": 0,
-            "y": 39,
+            "y": 30,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -3743,38 +4279,38 @@
   "uiSettings": {
     "theme": {
       "canvasBackgroundColor": {
-        "light": "#F2F3FA",
-        "dark": "#0B1220"
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
       },
       "widgetBackgroundColor": {
         "light": "#FFFFFF",
-        "dark": "#131F32"
+        "dark": "#132139"
       },
       "widgetBorderColor": {
-        "light": "#DCE5F2",
-        "dark": "#263750"
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
       },
       "selectionColor": {
-        "light": "#5346C9",
-        "dark": "#8EA7FF"
+        "light": "#3156BD",
+        "dark": "#82C5FF"
       },
       "visualizationColors": [
-        "#5848CE",
-        "#00A591",
-        "#FF765C",
-        "#EDAC30",
-        "#3684DC",
-        "#CE5099",
-        "#415284",
-        "#88C851",
-        "#A781E1",
-        "#FF9555"
+        "#3156BD",
+        "#07857F",
+        "#DB7542",
+        "#C24668",
+        "#408CC0",
+        "#AD8525",
+        "#8D67B6",
+        "#489865",
+        "#556A91",
+        "#B9578D"
       ],
       "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
-      "widgetPadding": 14,
+      "widgetPadding": 12,
       "widgetMargin": 10,
-      "widgetCornerRadius": 16,
-      "widgetShadow": 5,
+      "widgetCornerRadius": 12,
+      "widgetShadow": 2,
       "fontSettings": {
         "base": {
           "fontFamily": "Inter"

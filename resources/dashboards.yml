@@ -1,9 +1,51 @@
-# Placeholder for dashboards.yml
 resources:
   dashboards:
-    dashboard_sales_and_profit:
-      display_name: "[${var.env}] Maven Market - M-100 Sales & Profit"
-      file_path: ../src/dashboards/sales_and_profit.lvdash.json
+    customer_analytics:
+      display_name: "[${var.env}] Maven Market · Customer Analytics"
+      file_path: ../src/dashboards/customer_analytics.lvdash.json
       warehouse_id: ${var.warehouse_id}
-      embed_credentials: false
-      parent_path: /Workspace/Shared/Dashboards/maven_market
+
+    returns_analysis:
+      display_name: "[${var.env}] Maven Market · Returns Analysis"
+      file_path: ../src/dashboards/returns_analysis.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    cost_operational_monitoring:
+      display_name: "[${var.env}] Maven Market · Cost & Operational Monitoring"
+      file_path: ../src/dashboards/cost_operational_monitoring.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    governance_security:
+      display_name: "[${var.env}] Maven Market · Governance & Security"
+      file_path: ../src/dashboards/governance_security.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    regional_manager:
+      display_name: "[${var.env}] Maven Market · Regional Manager"
+      file_path: ../src/dashboards/maven_regional_manager_dashboard.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    declarative_pipeline_monitoring:
+      display_name: "[${var.env}] Maven Market · Declarative Pipeline Monitoring"
+      file_path: ../src/dashboards/maven_market_declarative_pipeline_monitoring_4page.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    jobs_and_ops_monitoring:
+      display_name: "[${var.env}] Maven Market · Jobs & Ops Monitoring"
+      file_path: ../src/dashboards/maven_market_jobs_and_ops_monitoring_4page.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    data_quality_governance:
+      display_name: "[${var.env}] Maven Market · Data Quality & Governance"
+      file_path: ../src/dashboards/maven_market_data_quality_governance_5page.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    realtime_orders:
+      display_name: "[${var.env}] Maven Market · Real-Time Orders"
+      file_path: ../src/dashboards/maven_market_realtime_orders_4page.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+
+    sales_and_profit:
+      display_name: "[${var.env}] Maven Market · Sales & Profit"
+      file_path: ../src/dashboards/maven_market_sales_and_profit_7page.lvdash.json
+      warehouse_id: ${var.warehouse_id}

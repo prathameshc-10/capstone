@@ -1,0 +1,3965 @@
+{
+  "datasets": [
+    {
+      "name": "ds_dq_rule_evaluations",
+      "displayName": "Lakeflow Expectation Rule Results (ops_dq_rule_results)",
+      "columns": [
+        {
+          "displayName": "Overall Pass Rate Ratio",
+          "expression": "COALESCE(SUM(`passed_records`) / NULLIF(SUM(`total_records`), 0), 1.0)"
+        },
+        {
+          "displayName": "Failure Rate Ratio",
+          "expression": "COALESCE(SUM(`failed_records`) / NULLIF(SUM(`total_records`), 0), 0.0)"
+        },
+        {
+          "displayName": "Total Rule Evaluations",
+          "expression": "COALESCE(SUM(`total_records`), 0)"
+        },
+        {
+          "displayName": "Passed Rule Evaluations",
+          "expression": "COALESCE(SUM(`passed_records`), 0)"
+        },
+        {
+          "displayName": "Failed Rule Evaluations",
+          "expression": "COALESCE(SUM(`failed_records`), 0)"
+        },
+        {
+          "displayName": "Critical FailBreach Count",
+          "expression": "COALESCE(SUM(CASE WHEN `severity` = 'CRITICAL (FAIL)' AND `failed_records` > 0 THEN 1 ELSE 0 END), 0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(r.env, 'dev') AS env,\n",
+        "  COALESCE(r.pipeline_name, 'ldp_maven_medallion') AS pipeline_name,\n",
+        "  COALESCE(r.update_id, 'no_telemetry_yet') AS update_id,\n",
+        "  r.event_timestamp,\n",
+        "  CAST(r.event_timestamp AS DATE) AS event_date,\n",
+        "  COALESCE(ELEMENT_AT(SPLIT(r.dataset_name, '\\\\.'), -1), r.dataset_name, 'unknown_dataset') AS table_short,\n",
+        "  COALESCE(r.expectation_name, 'unknown_rule') AS rule_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(r.dataset_name) RLIKE 'order_header|order_line|inventory|kafka|stream' THEN 'Kafka Streaming'\n",
+        "    WHEN LOWER(r.dataset_name) RLIKE 'customer|product' AND LOWER(r.dataset_name) NOT LIKE '%family%' THEN 'MongoDB Atlas CDC'\n",
+        "    WHEN LOWER(r.dataset_name) LIKE '%amendment%' THEN 'ADLS Batch JSON'\n",
+        "    ELSE 'ADLS Batch CSV'\n",
+        "  END AS source_domain,\n",
+        "  CASE\n",
+        "    WHEN LOWER(r.expectation_name) IN ('valid_region_id', 'valid_store_id', 'valid_calendar_date', 'valid_promotion_id', 'valid_product_family')\n",
+        "      THEN 'CRITICAL (FAIL)'\n",
+        "    WHEN LOWER(r.expectation_name) RLIKE 'warn|reasonable|consistent|discount|positive_gross|reconciled|non_zero|non_negative|valid_sales_region|valid_product_prices'\n",
+        "      THEN 'WARNING (LOG)'\n",
+        "    ELSE 'QUARANTINE / DROP'\n",
+        "  END AS severity,\n",
+        "  CASE\n",
+        "    WHEN LOWER(r.expectation_name) RLIKE 'fk|orphan' THEN 'Referential Integrity'\n",
+        "    WHEN LOWER(r.expectation_name) RLIKE 'consistent|reconciled|remodel|sqft|price_vs_cost' THEN 'Consistency'\n",
+        "    WHEN LOWER(r.expectation_name) RLIKE 'pk|id|key' THEN 'Completeness & Uniqueness'\n",
+        "    ELSE 'Validity & Domain'\n",
+        "  END AS quality_dimension,\n",
+        "  COALESCE(r.passed_records, 0) AS passed_records,\n",
+        "  COALESCE(r.failed_records, 0) AS failed_records,\n",
+        "  COALESCE(r.total_records, COALESCE(r.passed_records, 0) + COALESCE(r.failed_records, 0)) AS total_records,\n",
+        "  COALESCE(\n",
+        "    ROUND((CAST(r.passed_records AS DOUBLE) / NULLIF(CAST(r.total_records AS DOUBLE), 0.0)) * 100.0, 2),\n",
+        "    100.0\n",
+        "  ) AS pass_rate_pct,\n",
+        "  CASE\n",
+        "    WHEN LOWER(r.expectation_name) IN ('valid_region_id', 'valid_store_id', 'valid_calendar_date', 'valid_promotion_id', 'valid_product_family') AND COALESCE(r.failed_records, 0) > 0\n",
+        "      THEN 'ALERT: CRITICAL_RULE_FAILURE'\n",
+        "    WHEN COALESCE((CAST(r.passed_records AS DOUBLE) / NULLIF(CAST(r.total_records AS DOUBLE), 0.0)) * 100.0, 100.0) < 99.0\n",
+        "      THEN 'ALERT: PASS_RATE_BELOW_99%'\n",
+        "    ELSE 'OK (>= 99% SLO)'\n",
+        "  END AS alert_state\n",
+        "FROM maven_dev.operations.ops_dq_rule_results r\n",
+        "ORDER BY r.event_timestamp DESC\n"
+      ]
+    },
+    {
+      "name": "ds_dq_quarantine_governed",
+      "displayName": "PII-Sanitized Quarantined Records (ops_quarantine_records)",
+      "columns": [
+        {
+          "displayName": "Distinct Quarantined Records",
+          "expression": "COUNT(DISTINCT `quarantine_id`)"
+        },
+        {
+          "displayName": "Pending Quarantine Records",
+          "expression": "COUNT(DISTINCT CASE WHEN `status` = 'PENDING' THEN `quarantine_id` END)"
+        },
+        {
+          "displayName": "Distinct Quarantine Reasons",
+          "expression": "COUNT(DISTINCT `quarantine_reason`)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  current_user() AS viewer_identity,\n",
+        "  q.quarantine_id,\n",
+        "  COALESCE(q.env, 'dev') AS env,\n",
+        "  UPPER(COALESCE(q.pipeline_type, 'batch')) AS pipeline_type,\n",
+        "  COALESCE(q.silver_table, 'unknown_quarantine_table') AS table_short,\n",
+        "  COALESCE(q.source_table, 'unknown_bronze_source') AS source_table,\n",
+        "  CASE\n",
+        "    WHEN LOWER(q.silver_table) RLIKE 'streaming|inventory' THEN 'Kafka Streaming'\n",
+        "    WHEN LOWER(q.silver_table) LIKE '%amendment%' THEN 'ADLS Batch JSON'\n",
+        "    ELSE 'ADLS Batch CSV'\n",
+        "  END AS source_domain,\n",
+        "  COALESCE(q.quarantine_reason, 'UNKNOWN_VALIDATION_FAILURE') AS quarantine_reason,\n",
+        "  COALESCE(q.quarantine_reason, 'UNKNOWN_VALIDATION_FAILURE') AS rule_name,\n",
+        "  'QUARANTINE / DROP' AS severity,\n",
+        "  q.quarantined_at,\n",
+        "  DATE_TRUNC('HOUR', q.quarantined_at) AS quarantine_hour,\n",
+        "  CAST(q.quarantined_at AS DATE) AS event_date,\n",
+        "  COALESCE(q.status, 'PENDING') AS status,\n",
+        "  LEFT(\n",
+        "    REGEXP_REPLACE(\n",
+        "      REGEXP_REPLACE(\n",
+        "        COALESCE(q.raw_payload, '{}'),\n",
+        "        '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}',\n",
+        "        '[REDACTED_EMAIL]'\n",
+        "      ),\n",
+        "      '\\\\+?[0-9][0-9\\\\-]{7,}[0-9]',\n",
+        "      '[REDACTED_PHONE]'\n",
+        "    ),\n",
+        "    280\n",
+        "  ) AS sanitized_payload\n",
+        "FROM maven_dev.operations.ops_quarantine_records q\n",
+        "ORDER BY q.quarantined_at DESC\n"
+      ]
+    },
+    {
+      "name": "ds_dq_freshness_slo",
+      "displayName": "Medallion Freshness & Latency SLOs (ops_data_freshness)",
+      "columns": [
+        {
+          "displayName": "Healthy Tables Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `slo_status` = 'HEALTHY' THEN 1 ELSE 0 END) / NULLIF(COUNT(DISTINCT `table_name`), 0), 1.0)"
+        },
+        {
+          "displayName": "Freshness Breached Tables",
+          "expression": "COALESCE(SUM(CASE WHEN `slo_status` != 'HEALTHY' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Max Staleness Minutes",
+          "expression": "COALESCE(MAX(`minutes_since_update`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(f.env, 'dev') AS env,\n",
+        "  UPPER(COALESCE(f.layer, 'silver')) AS layer,\n",
+        "  f.table_name,\n",
+        "  COALESCE(ELEMENT_AT(SPLIT(f.table_name, '\\\\.'), -1), f.table_name) AS table_short,\n",
+        "  CASE\n",
+        "    WHEN LOWER(f.table_name) RLIKE 'kafka|online_orders|inventory|realtime' THEN 'Kafka Streaming'\n",
+        "    WHEN LOWER(f.table_name) RLIKE 'mongo|customer' THEN 'MongoDB Atlas CDC'\n",
+        "    ELSE 'ADLS Batch CSV'\n",
+        "  END AS source_domain,\n",
+        "  COALESCE(f.row_count, 0) AS row_count,\n",
+        "  f.latest_record_ts,\n",
+        "  COALESCE(f.minutes_since_update, 0.0) AS minutes_since_update,\n",
+        "  f.avg_latency_sec,\n",
+        "  f.slo_target_min,\n",
+        "  COALESCE(f.slo_status, 'MISSING') AS slo_status,\n",
+        "  f.checked_at,\n",
+        "  CAST(f.checked_at AS DATE) AS event_date\n",
+        "FROM maven_dev.operations.ops_data_freshness f\n",
+        "ORDER BY f.layer, f.table_name\n"
+      ]
+    },
+    {
+      "name": "ds_dq_reconciliation",
+      "displayName": "Cross-Layer Reconciliation Results (ops_reconciliation)",
+      "columns": [
+        {
+          "displayName": "Reconciliation Pass Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `status` = 'PASS' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1.0)"
+        },
+        {
+          "displayName": "Max Abs Reconciliation Variance",
+          "expression": "COALESCE(MAX(ABS(`variance`)), 0.0)"
+        },
+        {
+          "displayName": "Failed Recon Checks",
+          "expression": "COALESCE(SUM(CASE WHEN `status` = 'FAIL' THEN 1 ELSE 0 END), 0)"
+        }
+      ],
+      "queryLines": [
+        "WITH latest_run AS (\n",
+        "  SELECT MAX_BY(run_id, checked_at) AS active_run_id\n",
+        "  FROM maven_dev.operations.ops_reconciliation\n",
+        ")\n",
+        "SELECT\n",
+        "  rc.run_id,\n",
+        "  rc.checked_at,\n",
+        "  CAST(rc.checked_at AS DATE) AS event_date,\n",
+        "  COALESCE(rc.env, 'dev') AS env,\n",
+        "  rc.check_category,\n",
+        "  rc.check_name AS rule_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(rc.check_name) RLIKE 'online|explode|orders_gross|orders_qty|lines' THEN 'Kafka Streaming'\n",
+        "    WHEN LOWER(rc.check_name) LIKE '%amendment%' THEN 'ADLS Batch JSON'\n",
+        "    WHEN LOWER(rc.check_name) LIKE '%customer%' THEN 'MongoDB Atlas CDC'\n",
+        "    ELSE 'ADLS Batch CSV'\n",
+        "  END AS source_domain,\n",
+        "  CASE\n",
+        "    WHEN rc.status = 'FAIL' THEN 'CRITICAL (FAIL)'\n",
+        "    WHEN rc.status = 'WARN' THEN 'WARNING (LOG)'\n",
+        "    ELSE 'RECONCILED (PASS)'\n",
+        "  END AS severity,\n",
+        "  rc.source_object,\n",
+        "  rc.target_object,\n",
+        "  COALESCE(rc.source_metric, 0.0) AS source_metric,\n",
+        "  COALESCE(rc.target_metric, 0.0) AS target_metric,\n",
+        "  COALESCE(rc.variance, 0.0) AS variance,\n",
+        "  COALESCE(rc.tolerance, 0.0) AS tolerance,\n",
+        "  rc.status,\n",
+        "  rc.details\n",
+        "FROM maven_dev.operations.ops_reconciliation rc\n",
+        "INNER JOIN latest_run lr ON rc.run_id = lr.active_run_id\n",
+        "ORDER BY rc.check_category, rc.check_name\n"
+      ]
+    },
+    {
+      "name": "ds_uc_governance_inventory",
+      "displayName": "Unity Catalog Security Policy & Tag Inventory (information_schema)",
+      "queryLines": [
+        "SELECT\n",
+        "  'ROW_FILTER (RLS)' AS control_type,\n",
+        "  rf.table_schema AS schema_name,\n",
+        "  rf.table_name AS object_name,\n",
+        "  'sales_region' AS attribute_name,\n",
+        "  rf.filter_name AS policy_or_tag_value\n",
+        "FROM maven_dev.information_schema.row_filters rf\n",
+        "WHERE rf.table_catalog = 'maven_dev'\n",
+        "UNION ALL\n",
+        "SELECT\n",
+        "  'COLUMN_MASK (CLS)' AS control_type,\n",
+        "  cm.table_schema AS schema_name,\n",
+        "  cm.table_name AS object_name,\n",
+        "  cm.column_name AS attribute_name,\n",
+        "  cm.mask_name AS policy_or_tag_value\n",
+        "FROM maven_dev.information_schema.column_masks cm\n",
+        "WHERE cm.table_catalog = 'maven_dev'\n",
+        "UNION ALL\n",
+        "SELECT\n",
+        "  'COLUMN_TAG (PII/FIN)' AS control_type,\n",
+        "  ct.schema_name,\n",
+        "  ct.table_name AS object_name,\n",
+        "  ct.column_name AS attribute_name,\n",
+        "  CONCAT(ct.tag_name, '=', COALESCE(ct.tag_value, 'true')) AS policy_or_tag_value\n",
+        "FROM maven_dev.information_schema.column_tags ct\n",
+        "WHERE ct.catalog_name = 'maven_dev'\n",
+        "UNION ALL\n",
+        "SELECT\n",
+        "  'TABLE_TAG' AS control_type,\n",
+        "  tt.schema_name,\n",
+        "  tt.table_name AS object_name,\n",
+        "  'TABLE_LEVEL' AS attribute_name,\n",
+        "  CONCAT(tt.tag_name, '=', COALESCE(tt.tag_value, 'true')) AS policy_or_tag_value\n",
+        "FROM maven_dev.information_schema.table_tags tt\n",
+        "WHERE tt.catalog_name = 'maven_dev'\n",
+        "UNION ALL\n",
+        "SELECT\n",
+        "  'REGION_ENTITLEMENT' AS control_type,\n",
+        "  'operations' AS schema_name,\n",
+        "  e.principal_name AS object_name,\n",
+        "  COALESCE(e.role_label, 'Scoped Role') AS attribute_name,\n",
+        "  CONCAT('allowed_region=', e.allowed_region) AS policy_or_tag_value\n",
+        "FROM maven_dev.operations.user_region_entitlements e\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1_dq_exec_command_center",
+      "displayName": "1. Executive DQ Command Center",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p1_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 1. Executive Data Quality Command Center (M-47 / M-106 / M-154)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Pass Rate (Passed / Total Evaluations), Failed Rule Evaluations vs. Distinct Quarantined Records, Freshness SLO, and Reconciliation Variance"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_pass_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_pass_rate",
+                  "displayName": "Pass Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "DQ Pass Rate (Target >= 99%)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_total_evals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_tot_evals",
+                      "expression": "MEASURE(`Total Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_tot_evals",
+                  "displayName": "Evaluations Checked",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Rule Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_failed_evals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fail_evals",
+                  "displayName": "Failed Evaluations",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Rule Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_distinct_quar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "m_dist_quar",
+                      "expression": "MEASURE(`Distinct Quarantined Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_dist_quar",
+                  "displayName": "Quarantined Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Distinct Quarantined Records"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_freshness_slo",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "m_fresh_pct",
+                      "expression": "MEASURE(`Healthy Tables Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fresh_pct",
+                  "displayName": "Healthy Tables %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness SLO Compliance"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_recon_var",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "m_max_var",
+                      "expression": "MEASURE(`Max Abs Reconciliation Variance`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_max_var",
+                  "displayName": "Max Abs Variance",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 4
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Max Reconciliation Variance"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_pass_rate_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "event_timestamp",
+                      "expression": "`event_timestamp`"
+                    },
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_tot_evals",
+                      "expression": "MEASURE(`Total Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_timestamp",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Pipeline Update Timestamp"
+                },
+                "y": {
+                  "fieldName": "m_pass_rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Pass Rate Ratio (1.0 = 100%)"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_fail_evals",
+                    "displayName": "Failed Evaluations"
+                  },
+                  {
+                    "fieldName": "m_tot_evals",
+                    "displayName": "Total Evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "DQ Pass Rate & Failed Evaluations Trend (Deterioration -> Recovery M-156)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_top_failing_rules",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_fail_evals",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Failed Evaluations"
+                },
+                "y": {
+                  "fieldName": "rule_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Expectation Rule"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Severity Tier"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_pass_rate",
+                    "displayName": "Rule Pass Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Top Failing Expectation Rules Ranked by Failed Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 5,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_quarantine_by_source",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    },
+                    {
+                      "name": "quarantine_reason",
+                      "expression": "`quarantine_reason`"
+                    },
+                    {
+                      "name": "m_dist_quar",
+                      "expression": "MEASURE(`Distinct Quarantined Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_dist_quar",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Distinct Quarantined Records"
+                },
+                "y": {
+                  "fieldName": "source_domain",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Source Feed"
+                },
+                "color": {
+                  "fieldName": "quarantine_reason",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Quarantine Reason"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Distinct Quarantined Records by Source Feed & Reason"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_severity_breakdown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "alert_state",
+                      "expression": "`alert_state`"
+                    },
+                    {
+                      "name": "m_tot_evals",
+                      "expression": "MEASURE(`Total Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Rule Action / Severity"
+                },
+                "y": {
+                  "fieldName": "m_tot_evals",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Total Rule Evaluations"
+                },
+                "color": {
+                  "fieldName": "alert_state",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Alert State"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_fail_evals",
+                    "displayName": "Failed Evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Rule Evaluations & Alert Status by Severity Classification (M-43)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 10,
+            "width": 6,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p2_rule_heatmap_and_alerts",
+      "displayName": "2. Rule Heatmap & Alert Monitor",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p2_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 2. Expectation Rule Heatmap, Quality Dimensions & Alert Monitor"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Dataset x Rule Failure Heatmap, Quality Dimension Coverage (Completeness, Validity, Consistency, RI), and < 99% Pass-Rate Alert Trigger Status"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_pipeline",
+            "queries": [
+              {
+                "name": "q_p2_filter_pipeline_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p2_filter_pipeline_0_ds_dq_rule_evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lakeflow Pipeline"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_dq_dim",
+            "queries": [
+              {
+                "name": "q_p2_filter_dq_dim_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "quality_dimension",
+                      "expression": "`quality_dimension`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "quality_dimension",
+                    "displayName": "Quality Dimension",
+                    "queryName": "q_p2_filter_dq_dim_0_ds_dq_rule_evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quality Dimension (M-41)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_alert_state",
+            "queries": [
+              {
+                "name": "q_p2_filter_alert_state_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "alert_state",
+                      "expression": "`alert_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "alert_state",
+                    "displayName": "Alert Status",
+                    "queryName": "q_p2_filter_alert_state_0_ds_dq_rule_evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Alert Trigger Status (M-156)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_passed_evals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_pass_cnt",
+                      "expression": "MEASURE(`Passed Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_pass_cnt",
+                  "displayName": "Passed Evaluations",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Passed Rule Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_fail_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_fail_ratio",
+                      "expression": "MEASURE(`Failure Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fail_ratio",
+                  "displayName": "Failure %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Overall Evaluation Failure %"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_crit_breach",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "m_crit_cnt",
+                      "expression": "MEASURE(`Critical FailBreach Count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_crit_cnt",
+                  "displayName": "Critical Breaches",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Critical Fail Rule Breaches"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_rules_tracked",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "cnt_rules",
+                      "expression": "COUNT(DISTINCT `rule_name`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_rules",
+                  "displayName": "Active Rules",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Distinct Active DQ Rules"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_rule_dataset_heatmap",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_tot_evals",
+                      "expression": "MEASURE(`Total Rule Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "heatmap",
+              "encodings": {
+                "x": {
+                  "fieldName": "table_short",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Silver / Medallion Dataset"
+                },
+                "y": {
+                  "fieldName": "rule_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Expectation Rule"
+                },
+                "color": {
+                  "fieldName": "m_pass_rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Pass Rate Ratio"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_fail_evals",
+                    "displayName": "Failed Evaluations"
+                  },
+                  {
+                    "fieldName": "m_tot_evals",
+                    "displayName": "Checked Evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Dataset x Expectation Rule Pass-Rate Heatmap (M-155)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_dq_dimensions",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "quality_dimension",
+                      "expression": "`quality_dimension`"
+                    },
+                    {
+                      "name": "m_pass_cnt",
+                      "expression": "MEASURE(`Passed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "m_pass_cnt",
+                      "displayName": "Passed Evaluations"
+                    },
+                    {
+                      "fieldName": "m_fail_evals",
+                      "displayName": "Failed Evaluations"
+                    }
+                  ]
+                },
+                "y": {
+                  "fieldName": "quality_dimension",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Quality Dimension"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_pass_rate",
+                    "displayName": "Pass Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Evaluations by M-41 Data Quality Dimension"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 7,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_table_rule_audit_summary",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "event_timestamp",
+                      "expression": "MAX(`event_timestamp`)"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "MAX(`update_id`)"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "quality_dimension",
+                      "expression": "`quality_dimension`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "m_tot_evals",
+                      "expression": "MEASURE(`Total Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_pass_cnt",
+                      "expression": "MEASURE(`Passed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_evals",
+                      "expression": "MEASURE(`Failed Rule Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_ratio",
+                      "expression": "MEASURE(`Failure Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_pass_rate",
+                      "expression": "MEASURE(`Overall Pass Rate Ratio`)"
+                    },
+                    {
+                      "name": "alert_state",
+                      "expression": "MAX(`alert_state`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_timestamp",
+                    "displayName": "Latest Run Timestamp"
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Latest Update ID"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Table / Dataset"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Rule Name"
+                  },
+                  {
+                    "fieldName": "quality_dimension",
+                    "displayName": "DQ Dimension"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Action / Severity"
+                  },
+                  {
+                    "fieldName": "m_tot_evals",
+                    "displayName": "Evaluations Checked"
+                  },
+                  {
+                    "fieldName": "m_pass_cnt",
+                    "displayName": "Passed"
+                  },
+                  {
+                    "fieldName": "m_fail_evals",
+                    "displayName": "Failed"
+                  },
+                  {
+                    "fieldName": "m_fail_ratio",
+                    "displayName": "Failure Ratio"
+                  },
+                  {
+                    "fieldName": "m_pass_rate",
+                    "displayName": "Pass Rate"
+                  },
+                  {
+                    "fieldName": "alert_state",
+                    "displayName": "Alert Status (<99%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "M-45 & M-153 Governed Rule Evaluation Summary (Records Checked, Failed, Failure %, Severity & Run ID)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3_quarantine_incident_drilldown",
+      "displayName": "3. Quarantine & Incident Drilldown",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p3_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 3. Quarantine Triage & PII-Redacted Incident Drilldown (M-44 / M-130 / M-155)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Right-Click Any Source or Rule on Page 1-2 to Drill Here: Distinct Quarantined Records Across All 5 Feeds with PII Scrubbed"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_pipeline_type",
+            "queries": [
+              {
+                "name": "q_p3_filter_pipeline_type_0_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "pipeline_type",
+                      "expression": "`pipeline_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_type",
+                    "displayName": "Pipeline Type",
+                    "queryName": "q_p3_filter_pipeline_type_0_ds_dq_quarantine_governed"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Type (Batch vs Streaming)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_quar_status",
+            "queries": [
+              {
+                "name": "q_p3_filter_quar_status_0_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "status",
+                    "displayName": "Remediation Status",
+                    "queryName": "q_p3_filter_quar_status_0_ds_dq_quarantine_governed"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Remediation Status"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_dt_quar_table",
+            "queries": [
+              {
+                "name": "q_p3_dt_quar_table_0_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p3_dt_quar_table_1_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Quarantine Table",
+                    "queryName": "q_p3_dt_quar_table_0_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Silver Dataset",
+                    "queryName": "q_p3_dt_quar_table_1_ds_dq_rule_evaluations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quarantine / Silver Table (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_quar_id",
+            "queries": [
+              {
+                "name": "q_p3_filter_quar_id_0_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "quarantine_id",
+                      "expression": "`quarantine_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-text-entry",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "quarantine_id",
+                    "displayName": "Quarantine ID",
+                    "queryName": "q_p3_filter_quar_id_0_ds_dq_quarantine_governed"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quarantine ID Search"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_viewer",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "viewer_id",
+                      "expression": "MAX(`viewer_identity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "viewer_id",
+                  "displayName": "Active Steward"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Authorized Steward Viewer"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_total_quar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "m_dist_quar",
+                      "expression": "MEASURE(`Distinct Quarantined Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_dist_quar",
+                  "displayName": "Quarantined Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Distinct Quarantined Rows"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_pending_quar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "m_pend_quar",
+                      "expression": "MEASURE(`Pending Quarantine Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_pend_quar",
+                  "displayName": "Pending Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pending Remediation Rows"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_reason_types",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "m_reasons",
+                      "expression": "MEASURE(`Distinct Quarantine Reasons`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_reasons",
+                  "displayName": "Reason Codes",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Failure Reason Codes"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_quarantine_timeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "quarantine_hour",
+                      "expression": "`quarantine_hour`"
+                    },
+                    {
+                      "name": "pipeline_type",
+                      "expression": "`pipeline_type`"
+                    },
+                    {
+                      "name": "m_dist_quar",
+                      "expression": "MEASURE(`Distinct Quarantined Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "quarantine_hour",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Quarantine Hour (UTC)"
+                },
+                "y": {
+                  "fieldName": "m_dist_quar",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Distinct Quarantined Records"
+                },
+                "color": {
+                  "fieldName": "pipeline_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pipeline Type"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quarantined Defects Over Time by Pipeline Mode"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_quarantine_reasons",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "quarantine_reason",
+                      "expression": "`quarantine_reason`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "m_dist_quar",
+                      "expression": "MEASURE(`Distinct Quarantined Records`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_dist_quar",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Distinct Quarantined Records"
+                },
+                "y": {
+                  "fieldName": "quarantine_reason",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Quarantine Reason Code"
+                },
+                "color": {
+                  "fieldName": "table_short",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Quarantine Table"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Ranked Defect Root Causes Across Batch & Streaming Feeds"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_table_quarantine_drilldown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "quarantined_at",
+                      "expression": "`quarantined_at`"
+                    },
+                    {
+                      "name": "quarantine_id",
+                      "expression": "`quarantine_id`"
+                    },
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "pipeline_type",
+                      "expression": "`pipeline_type`"
+                    },
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "source_table",
+                      "expression": "`source_table`"
+                    },
+                    {
+                      "name": "quarantine_reason",
+                      "expression": "`quarantine_reason`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "sanitized_payload",
+                      "expression": "`sanitized_payload`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "quarantined_at",
+                    "displayName": "Quarantined At (UTC)"
+                  },
+                  {
+                    "fieldName": "quarantine_id",
+                    "displayName": "Quarantine ID"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "pipeline_type",
+                    "displayName": "Pipeline Mode"
+                  },
+                  {
+                    "fieldName": "source_domain",
+                    "displayName": "Source Feed"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Quarantine Table"
+                  },
+                  {
+                    "fieldName": "source_table",
+                    "displayName": "Bronze Source"
+                  },
+                  {
+                    "fieldName": "quarantine_reason",
+                    "displayName": "Failure Reason Code"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "sanitized_payload",
+                    "displayName": "PII-Sanitized Payload Preview"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "PII-Redacted Quarantine Incident Drilldown Ledger (Restricted to Authorized Staff - M-155)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "p4_reconciliation_and_freshness",
+      "displayName": "4. Reconciliation & Freshness SLOs",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p4_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 4. Cross-Layer Reconciliation & Medallion Data Freshness SLOs (M-46 / M-120 / M-154)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Row Conservation, Financial Rollup Parity, Pre-vs-Post Explode Variance (M-131), Referential Integrity, and Table Freshness Lag"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_recon_cat",
+            "queries": [
+              {
+                "name": "q_p4_filter_recon_cat_0_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "check_category",
+                      "expression": "`check_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "check_category",
+                    "displayName": "Check Category",
+                    "queryName": "q_p4_filter_recon_cat_0_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Reconciliation Category"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_medallion_layer",
+            "queries": [
+              {
+                "name": "q_p4_filter_medallion_layer_0_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Medallion Layer",
+                    "queryName": "q_p4_filter_medallion_layer_0_ds_dq_freshness_slo"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Medallion Layer"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_slo_status",
+            "queries": [
+              {
+                "name": "q_p4_filter_slo_status_0_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "slo_status",
+                      "expression": "`slo_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_filter_slo_status_1_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "slo_status",
+                    "displayName": "Freshness Status",
+                    "queryName": "q_p4_filter_slo_status_0_ds_dq_freshness_slo"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Recon Status",
+                    "queryName": "q_p4_filter_slo_status_1_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness / Recon Status"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_recon_pass",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "m_rec_pass",
+                      "expression": "MEASURE(`Reconciliation Pass Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_rec_pass",
+                  "displayName": "Recon Pass %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Reconciliation Pass Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_failed_recon",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "m_rec_fail",
+                      "expression": "MEASURE(`Failed Recon Checks`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_rec_fail",
+                  "displayName": "Failed Checks",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Reconciliation Checks"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_breached_fresh",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "m_fresh_breach",
+                      "expression": "MEASURE(`Freshness Breached Tables`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fresh_breach",
+                  "displayName": "Breached Tables",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness SLO Breached Tables"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_max_staleness",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "m_max_stale",
+                      "expression": "MEASURE(`Max Staleness Minutes`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_max_stale",
+                  "displayName": "Max Minutes Ago",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Max Table Staleness (Min)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_recon_variance",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "check_category",
+                      "expression": "`check_category`"
+                    },
+                    {
+                      "name": "abs_variance",
+                      "expression": "MAX(ABS(`variance`))"
+                    },
+                    {
+                      "name": "max_tol",
+                      "expression": "MAX(`tolerance`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "abs_variance",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Absolute Variance"
+                },
+                "y": {
+                  "fieldName": "rule_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Reconciliation Check"
+                },
+                "color": {
+                  "fieldName": "check_category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Check Category"
+                },
+                "extra": [
+                  {
+                    "fieldName": "max_tol",
+                    "displayName": "Allowed Tolerance"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Source-to-Gold & Explode Reconciliation Variance by Check (M-46 / M-131)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_freshness_lag",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "slo_status",
+                      "expression": "`slo_status`"
+                    },
+                    {
+                      "name": "mins_ago",
+                      "expression": "MAX(`minutes_since_update`)"
+                    },
+                    {
+                      "name": "slo_target",
+                      "expression": "MAX(`slo_target_min`)"
+                    },
+                    {
+                      "name": "rows_cnt",
+                      "expression": "MAX(`row_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "mins_ago",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Minutes Since Last Update"
+                },
+                "y": {
+                  "fieldName": "table_short",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Governed Table"
+                },
+                "color": {
+                  "fieldName": "slo_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "SLO Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "slo_target",
+                    "displayName": "SLO Target (Min)"
+                  },
+                  {
+                    "fieldName": "rows_cnt",
+                    "displayName": "Row Count"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Medallion Table Freshness (Minutes Since Update vs. SLO Status)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_reconciliation_ledger",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "check_category",
+                      "expression": "`check_category`"
+                    },
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    },
+                    {
+                      "name": "source_metric",
+                      "expression": "MAX(`source_metric`)"
+                    },
+                    {
+                      "name": "target_metric",
+                      "expression": "MAX(`target_metric`)"
+                    },
+                    {
+                      "name": "variance",
+                      "expression": "MAX(`variance`)"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "MAX(`status`)"
+                    },
+                    {
+                      "name": "details",
+                      "expression": "MAX(`details`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "check_category",
+                    "displayName": "Category"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Check Name"
+                  },
+                  {
+                    "fieldName": "source_metric",
+                    "displayName": "Source Metric"
+                  },
+                  {
+                    "fieldName": "target_metric",
+                    "displayName": "Target Metric"
+                  },
+                  {
+                    "fieldName": "variance",
+                    "displayName": "Variance"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "details",
+                    "displayName": "Explanation / Business Context"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest Source-to-Gold Reconciliation Results (M-46 / M-153)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_freshness_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "row_count",
+                      "expression": "MAX(`row_count`)"
+                    },
+                    {
+                      "name": "latest_ts",
+                      "expression": "MAX(`latest_record_ts`)"
+                    },
+                    {
+                      "name": "mins_ago",
+                      "expression": "MAX(`minutes_since_update`)"
+                    },
+                    {
+                      "name": "slo_min",
+                      "expression": "MAX(`slo_target_min`)"
+                    },
+                    {
+                      "name": "slo_status",
+                      "expression": "MAX(`slo_status`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Layer"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Table"
+                  },
+                  {
+                    "fieldName": "row_count",
+                    "displayName": "Rows"
+                  },
+                  {
+                    "fieldName": "latest_ts",
+                    "displayName": "Latest Timestamp"
+                  },
+                  {
+                    "fieldName": "mins_ago",
+                    "displayName": "Mins Ago"
+                  },
+                  {
+                    "fieldName": "slo_min",
+                    "displayName": "SLO (Min)"
+                  },
+                  {
+                    "fieldName": "slo_status",
+                    "displayName": "Status"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Bronze / Silver / Gold Freshness SLO Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p5_uc_governance_coverage",
+      "displayName": "5. UC Governance & Policy Inventory",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p5_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 5. Unity Catalog Governance, RLS/CLS Policy & Sensitive Tag Coverage (M-73 / M-106)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Restricted Governance Inventory Over information_schema (Row Filters, Column Masks, PII/FINANCIAL Tags, and Region Entitlements - Zero Sensitive Record Details)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_filter_policy_type",
+            "queries": [
+              {
+                "name": "q_p5_filter_policy_type_0_ds_uc_governance_inventory",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "control_type",
+                    "displayName": "Control Type",
+                    "queryName": "q_p5_filter_policy_type_0_ds_uc_governance_inventory"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Governance Control Type"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_filter_gov_table",
+            "queries": [
+              {
+                "name": "q_p5_filter_gov_table_0_ds_uc_governance_inventory",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "object_name",
+                    "displayName": "Table / View",
+                    "queryName": "q_p5_filter_gov_table_0_ds_uc_governance_inventory"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Governed Gold Object"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_kpi_rls_count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "cnt_rls",
+                      "expression": "SUM(CASE WHEN `control_type` = 'ROW_FILTER (RLS)' THEN 1 ELSE 0 END)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_rls",
+                  "displayName": "RLS Policies",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Gold Row Filters (M-67)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_kpi_cls_count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "cnt_cls",
+                      "expression": "SUM(CASE WHEN `control_type` = 'COLUMN_MASK (CLS)' THEN 1 ELSE 0 END)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_cls",
+                  "displayName": "CLS Masks",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Gold Column Masks (M-68/69)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_kpi_tag_count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "cnt_tags",
+                      "expression": "SUM(CASE WHEN `control_type` LIKE '%TAG%' THEN 1 ELSE 0 END)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_tags",
+                  "displayName": "UC Tags",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Classified PII / Financial Tags (M-73)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_kpi_entitlements",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "cnt_ent",
+                      "expression": "SUM(CASE WHEN `control_type` = 'REGION_ENTITLEMENT' THEN 1 ELSE 0 END)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_ent",
+                  "displayName": "Entitlement Rules",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Configured Region Entitlements (M-150)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_controls_by_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    },
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    },
+                    {
+                      "name": "ctrl_cnt",
+                      "expression": "COUNT(*)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "ctrl_cnt",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Active Policies / Tags"
+                },
+                "y": {
+                  "fieldName": "object_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Governed Table / Principal"
+                },
+                "color": {
+                  "fieldName": "control_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Control Type"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Unity Catalog Security Controls & Tags per Governed Object"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_control_mix",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    },
+                    {
+                      "name": "ctrl_cnt",
+                      "expression": "COUNT(*)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "ctrl_cnt",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Controls"
+                },
+                "color": {
+                  "fieldName": "control_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Control Type"
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Governance Control Mix (RLS, CLS, Tags & Entitlements)"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 7,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_table_policy_inventory",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_uc_governance_inventory",
+                  "fields": [
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    },
+                    {
+                      "name": "schema_name",
+                      "expression": "`schema_name`"
+                    },
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    },
+                    {
+                      "name": "attribute_name",
+                      "expression": "`attribute_name`"
+                    },
+                    {
+                      "name": "policy_or_tag_value",
+                      "expression": "`policy_or_tag_value`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "control_type",
+                    "displayName": "Control Category"
+                  },
+                  {
+                    "fieldName": "schema_name",
+                    "displayName": "Schema"
+                  },
+                  {
+                    "fieldName": "object_name",
+                    "displayName": "Table / Group Principal"
+                  },
+                  {
+                    "fieldName": "attribute_name",
+                    "displayName": "Column / Scope"
+                  },
+                  {
+                    "fieldName": "policy_or_tag_value",
+                    "displayName": "UDF Policy / Tag Value"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Live Unity Catalog Security Policy, Tag & Entitlement Registry (Zero Sensitive Data Exposed)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_filters_panel",
+      "displayName": "Global Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layout": [
+        {
+          "widget": {
+            "name": "gf_event_date",
+            "queries": [
+              {
+                "name": "q_gf_event_date_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_2_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_3_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Evaluation Date",
+                    "queryName": "q_gf_event_date_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Quarantine Date",
+                    "queryName": "q_gf_event_date_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Check Date",
+                    "queryName": "q_gf_event_date_2_ds_dq_freshness_slo"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Recon Date",
+                    "queryName": "q_gf_event_date_3_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Evaluation Date Range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_environment",
+            "queries": [
+              {
+                "name": "q_gf_environment_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_2_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_3_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_2_ds_dq_freshness_slo"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_3_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Environment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_source_domain",
+            "queries": [
+              {
+                "name": "q_gf_source_domain_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_source_domain_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_source_domain_2_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_source_domain_3_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "source_domain",
+                      "expression": "`source_domain`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "source_domain",
+                    "displayName": "Source Feed",
+                    "queryName": "q_gf_source_domain_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "source_domain",
+                    "displayName": "Source Feed",
+                    "queryName": "q_gf_source_domain_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "source_domain",
+                    "displayName": "Source Feed",
+                    "queryName": "q_gf_source_domain_2_ds_dq_freshness_slo"
+                  },
+                  {
+                    "fieldName": "source_domain",
+                    "displayName": "Source Feed",
+                    "queryName": "q_gf_source_domain_3_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Source System / Feed"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_target_table",
+            "queries": [
+              {
+                "name": "q_gf_target_table_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_target_table_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_target_table_2_ds_dq_freshness_slo",
+                "query": {
+                  "datasetName": "ds_dq_freshness_slo",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Dataset / Table",
+                    "queryName": "q_gf_target_table_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Quarantine Table",
+                    "queryName": "q_gf_target_table_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Monitored Table",
+                    "queryName": "q_gf_target_table_2_ds_dq_freshness_slo"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Dataset / Table"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_rule_name",
+            "queries": [
+              {
+                "name": "q_gf_rule_name_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_rule_name_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_rule_name_2_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "rule_name",
+                      "expression": "`rule_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Expectation Rule",
+                    "queryName": "q_gf_rule_name_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Quarantine Reason",
+                    "queryName": "q_gf_rule_name_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "rule_name",
+                    "displayName": "Reconciliation Check",
+                    "queryName": "q_gf_rule_name_2_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quality Rule / Reason"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_severity",
+            "queries": [
+              {
+                "name": "q_gf_severity_0_ds_dq_rule_evaluations",
+                "query": {
+                  "datasetName": "ds_dq_rule_evaluations",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_severity_1_ds_dq_quarantine_governed",
+                "query": {
+                  "datasetName": "ds_dq_quarantine_governed",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_severity_2_ds_dq_reconciliation",
+                "query": {
+                  "datasetName": "ds_dq_reconciliation",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity",
+                    "queryName": "q_gf_severity_0_ds_dq_rule_evaluations"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity",
+                    "queryName": "q_gf_severity_1_ds_dq_quarantine_governed"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity",
+                    "queryName": "q_gf_severity_2_ds_dq_reconciliation"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Rule Severity Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}

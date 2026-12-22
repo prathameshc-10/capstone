@@ -1,0 +1,3357 @@
+{
+  "datasets": [
+    {
+      "name": "ds_ops_job_runs",
+      "displayName": "Aggregated Lakeflow Job Runs (ops_job_runs)",
+      "columns": [
+        {
+          "displayName": "Total Job Runs",
+          "expression": "COUNT(DISTINCT `run_id`)"
+        },
+        {
+          "displayName": "Job Success Rate Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'SUCCEEDED' THEN 1 ELSE 0 END) / NULLIF(SUM(CASE WHEN `normalized_status` IN ('SUCCEEDED', 'FAILED', 'CANCELED') THEN 1 ELSE 0 END), 0), 1.0)"
+        },
+        {
+          "displayName": "Job Failure Rate Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'FAILED' THEN 1 ELSE 0 END) / NULLIF(SUM(CASE WHEN `normalized_status` IN ('SUCCEEDED', 'FAILED', 'CANCELED') THEN 1 ELSE 0 END), 0), 0.0)"
+        },
+        {
+          "displayName": "Failed Job Runs",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'FAILED' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Active Running Jobs",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` IN ('RUNNING', 'PENDING / QUEUED') THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Avg Job Duration Sec",
+          "expression": "COALESCE(AVG(`duration_sec`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(j.env, 'dev') AS env,\n",
+        "  CAST(j.job_id AS STRING) AS job_id,\n",
+        "  COALESCE(j.job_name, CONCAT('job_', CAST(j.job_id AS STRING))) AS resource_name,\n",
+        "  CAST(j.run_id AS STRING) AS run_id,\n",
+        "  COALESCE(j.trigger_type, 'MANUAL') AS trigger_type,\n",
+        "  COALESCE(j.run_type, 'JOB_RUN') AS run_type,\n",
+        "  j.started_at,\n",
+        "  j.ended_at,\n",
+        "  DATE_TRUNC('HOUR', j.started_at) AS started_hour,\n",
+        "  CAST(j.started_at AS DATE) AS run_date,\n",
+        "  CASE\n",
+        "    WHEN j.started_at IS NULL THEN 'NOT_YET_STARTED'\n",
+        "    WHEN UPPER(COALESCE(j.terminal_result_state, j.run_status, '')) IN ('SUCCEEDED', 'SUCCESS') THEN 'SUCCEEDED'\n",
+        "    WHEN UPPER(COALESCE(j.terminal_result_state, j.run_status, '')) IN ('FAILED', 'ERROR', 'TIMEDOUT', 'TIMED_OUT', 'UPSTREAM_FAILED') THEN 'FAILED'\n",
+        "    WHEN UPPER(COALESCE(j.terminal_result_state, j.run_status, '')) IN ('CANCELED', 'CANCELLED', 'SKIPPED') THEN 'CANCELED'\n",
+        "    WHEN UPPER(COALESCE(j.run_status, '')) IN ('PENDING', 'QUEUED', 'BLOCKED', 'WAITING_FOR_RETRY') THEN 'PENDING / QUEUED'\n",
+        "    ELSE 'RUNNING'\n",
+        "  END AS normalized_status,\n",
+        "  COALESCE(j.termination_code, 'NORMAL') AS termination_code,\n",
+        "  CAST(COALESCE(j.duration_sec, UNIX_TIMESTAMP(COALESCE(j.ended_at, current_timestamp())) - UNIX_TIMESTAMP(j.started_at), 0) AS DOUBLE) AS duration_sec,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(j.terminal_result_state, j.run_status, '')) IN ('SUCCEEDED', 'SUCCESS') THEN j.ended_at\n",
+        "    ELSE NULL\n",
+        "  END AS successful_ended_at\n",
+        "FROM maven_dev.operations.ops_job_runs j\n",
+        "ORDER BY j.started_at DESC\n"
+      ]
+    },
+    {
+      "name": "ds_ops_task_runs_retries",
+      "displayName": "Task-Level Failures & Retries (system.lakeflow.job_task_run_timeline + ops_job_runs)",
+      "columns": [
+        {
+          "displayName": "Total Task Attempts",
+          "expression": "COUNT(*)"
+        },
+        {
+          "displayName": "Task Failures Count",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'FAILED' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Total Task Retries",
+          "expression": "COALESCE(SUM(`retry_count`), 0)"
+        },
+        {
+          "displayName": "Task Success Rate Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'SUCCEEDED' THEN 1 ELSE 0 END) / NULLIF(SUM(CASE WHEN `normalized_status` IN ('SUCCEEDED', 'FAILED', 'CANCELED') THEN 1 ELSE 0 END), 0), 1.0)"
+        },
+        {
+          "displayName": "Avg Task Duration Sec",
+          "expression": "COALESCE(AVG(`task_duration_sec`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "WITH job_names AS (\n",
+        "  SELECT\n",
+        "    CAST(job_id AS STRING) AS job_id,\n",
+        "    MAX(COALESCE(env, 'dev')) AS env,\n",
+        "    MAX_BY(COALESCE(job_name, CONCAT('job_', CAST(job_id AS STRING))), collected_at) AS resource_name\n",
+        "  FROM maven_dev.operations.ops_job_runs\n",
+        "  GROUP BY CAST(job_id AS STRING)\n",
+        "),\n",
+        "task_attempts AS (\n",
+        "  SELECT\n",
+        "    CAST(t.job_id AS STRING) AS job_id,\n",
+        "    CAST(t.job_run_id AS STRING) AS job_run_id,\n",
+        "    CAST(t.run_id AS STRING) AS task_attempt_run_id,\n",
+        "    COALESCE(t.task_key, 'main_task') AS task_key,\n",
+        "    MIN(t.period_start_time) AS attempt_started_at,\n",
+        "    MAX(t.period_end_time) AS attempt_ended_at,\n",
+        "    MAX_BY(t.result_state, CASE WHEN t.result_state IS NOT NULL THEN t.period_end_time END) AS attempt_result_state,\n",
+        "    MAX_BY(t.termination_code, CASE WHEN t.termination_code IS NOT NULL THEN t.period_end_time END) AS termination_code\n",
+        "  FROM system.lakeflow.job_task_run_timeline t\n",
+        "  WHERE t.period_start_time >= current_timestamp() - INTERVAL 30 DAYS\n",
+        "  GROUP BY 1, 2, 3, 4\n",
+        "),\n",
+        "task_rollup AS (\n",
+        "  SELECT\n",
+        "    ta.job_id,\n",
+        "    ta.job_run_id,\n",
+        "    ta.task_key,\n",
+        "    COUNT(DISTINCT ta.task_attempt_run_id) AS attempt_count,\n",
+        "    GREATEST(COUNT(DISTINCT ta.task_attempt_run_id) - 1, 0) AS retry_count,\n",
+        "    MIN(ta.attempt_started_at) AS started_at,\n",
+        "    MAX(ta.attempt_ended_at) AS ended_at,\n",
+        "    MAX_BY(ta.attempt_result_state, ta.attempt_ended_at) AS final_result_state,\n",
+        "    COALESCE(MAX_BY(ta.termination_code, ta.attempt_ended_at), 'SUCCESS / NONE') AS termination_code\n",
+        "  FROM task_attempts ta\n",
+        "  GROUP BY 1, 2, 3\n",
+        ")\n",
+        "SELECT\n",
+        "  COALESCE(jn.env, 'dev') AS env,\n",
+        "  COALESCE(jn.resource_name, CONCAT('job_', tr.job_id)) AS resource_name,\n",
+        "  tr.job_id,\n",
+        "  tr.job_run_id,\n",
+        "  tr.task_key,\n",
+        "  tr.attempt_count,\n",
+        "  tr.retry_count,\n",
+        "  tr.started_at,\n",
+        "  tr.ended_at,\n",
+        "  CAST(tr.started_at AS DATE) AS run_date,\n",
+        "  CASE\n",
+        "    WHEN tr.started_at IS NULL THEN 'NOT_YET_STARTED'\n",
+        "    WHEN UPPER(COALESCE(tr.final_result_state, '')) IN ('SUCCEEDED', 'SUCCESS') THEN 'SUCCEEDED'\n",
+        "    WHEN UPPER(COALESCE(tr.final_result_state, '')) IN ('FAILED', 'ERROR', 'TIMEDOUT', 'TIMED_OUT', 'UPSTREAM_FAILED') THEN 'FAILED'\n",
+        "    WHEN UPPER(COALESCE(tr.final_result_state, '')) IN ('CANCELED', 'CANCELLED', 'SKIPPED') THEN 'CANCELED'\n",
+        "    ELSE 'RUNNING'\n",
+        "  END AS normalized_status,\n",
+        "  tr.termination_code,\n",
+        "  CAST(GREATEST(UNIX_TIMESTAMP(COALESCE(tr.ended_at, current_timestamp())) - UNIX_TIMESTAMP(tr.started_at), 0) AS DOUBLE) AS task_duration_sec\n",
+        "FROM task_rollup tr\n",
+        "INNER JOIN job_names jn ON tr.job_id = jn.job_id\n",
+        "ORDER BY tr.started_at DESC\n"
+      ]
+    },
+    {
+      "name": "ds_ops_pipeline_updates",
+      "displayName": "Declarative Pipeline Updates (ops_pipeline_runs)",
+      "columns": [
+        {
+          "displayName": "Total Pipeline Updates",
+          "expression": "COUNT(DISTINCT `update_id`)"
+        },
+        {
+          "displayName": "Pipeline Success Rate Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'SUCCEEDED' THEN 1 ELSE 0 END) / NULLIF(SUM(CASE WHEN `normalized_status` IN ('SUCCEEDED', 'FAILED', 'CANCELED') THEN 1 ELSE 0 END), 0), 1.0)"
+        },
+        {
+          "displayName": "Failed Pipeline Updates",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'FAILED' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Total Output Rows Processed",
+          "expression": "COALESCE(SUM(`total_output_rows`), 0)"
+        },
+        {
+          "displayName": "Avg Pipeline Duration Sec",
+          "expression": "COALESCE(AVG(`duration_sec`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(p.env, 'dev') AS env,\n",
+        "  COALESCE(p.pipeline_name, 'ldp_maven_medallion') AS resource_name,\n",
+        "  p.update_id,\n",
+        "  p.started_at,\n",
+        "  p.ended_at,\n",
+        "  CAST(p.started_at AS DATE) AS run_date,\n",
+        "  CASE\n",
+        "    WHEN p.started_at IS NULL THEN 'NOT_YET_STARTED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' THEN 'SUCCEEDED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN 'FAILED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) IN ('CANCELED', 'CANCELLED') THEN 'CANCELED'\n",
+        "    WHEN UPPER(COALESCE(p.latest_state, '')) IN ('QUEUED', 'WAITING_FOR_RESOURCES', 'INITIALIZING', 'SETTING_UP_TABLES') THEN 'PENDING / QUEUED'\n",
+        "    ELSE 'RUNNING'\n",
+        "  END AS normalized_status,\n",
+        "  CAST(COALESCE(p.duration_sec, 0) AS DOUBLE) AS duration_sec,\n",
+        "  COALESCE(p.total_output_rows, 0) AS total_output_rows,\n",
+        "  COALESCE(LEFT(p.error_message, 260), 'No errors reported') AS error_summary,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' THEN p.ended_at\n",
+        "    ELSE NULL\n",
+        "  END AS successful_ended_at\n",
+        "FROM maven_dev.operations.ops_pipeline_runs p\n",
+        "ORDER BY p.started_at DESC\n"
+      ]
+    },
+    {
+      "name": "ds_ops_cost_finops",
+      "displayName": "FinOps DBU & Estimated Cost Usage (ops_cost_usage)",
+      "columns": [
+        {
+          "displayName": "Total DBUs Consumed",
+          "expression": "COALESCE(SUM(`total_dbus`), 0.0)"
+        },
+        {
+          "displayName": "Total Estimated Cost USD",
+          "expression": "COALESCE(SUM(`estimated_cost_usd`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(c.env, 'dev') AS env,\n",
+        "  c.usage_date AS run_date,\n",
+        "  COALESCE(c.sku_name, 'UNKNOWN_SKU') AS sku_name,\n",
+        "  COALESCE(c.billing_origin_product, 'DATABRICKS_PLATFORM') AS billing_origin_product,\n",
+        "  COALESCE(\n",
+        "    CASE WHEN c.job_id IS NOT NULL THEN CONCAT('job:', c.job_id) END,\n",
+        "    CASE WHEN c.pipeline_id IS NOT NULL THEN CONCAT('pipeline:', c.pipeline_id) END,\n",
+        "    CASE WHEN c.cluster_id IS NOT NULL THEN CONCAT('cluster:', c.cluster_id) END,\n",
+        "    'serverless / shared'\n",
+        "  ) AS workload_ref,\n",
+        "  COALESCE(c.total_dbus, 0.0) AS total_dbus,\n",
+        "  COALESCE(c.estimated_cost_usd, 0.0) AS estimated_cost_usd\n",
+        "FROM maven_dev.operations.ops_cost_usage c\n",
+        "ORDER BY c.usage_date DESC\n"
+      ]
+    },
+    {
+      "name": "ds_ops_freshness_dq_health",
+      "displayName": "Freshness & DQ Health Indicators (ops_data_freshness + ops_dq_rule_results)",
+      "queryLines": [
+        "WITH dq_overall AS (\n",
+        "  SELECT\n",
+        "    COALESCE(SUM(passed_records) / NULLIF(SUM(total_records), 0), 1.0) AS platform_dq_pass_ratio\n",
+        "  FROM maven_dev.operations.ops_dq_rule_results\n",
+        "),\n",
+        "fresh_overall AS (\n",
+        "  SELECT\n",
+        "    COALESCE(SUM(CASE WHEN slo_status = 'HEALTHY' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1.0) AS healthy_freshness_ratio\n",
+        "  FROM maven_dev.operations.ops_data_freshness\n",
+        ")\n",
+        "SELECT\n",
+        "  COALESCE(f.env, 'dev') AS env,\n",
+        "  UPPER(COALESCE(f.layer, 'gold')) AS layer,\n",
+        "  COALESCE(ELEMENT_AT(SPLIT(f.table_name, '\\\\.'), -1), f.table_name) AS table_short,\n",
+        "  COALESCE(f.minutes_since_update, 0.0) AS minutes_since_update,\n",
+        "  f.slo_target_min,\n",
+        "  COALESCE(f.slo_status, 'MISSING') AS slo_status,\n",
+        "  CAST(f.checked_at AS DATE) AS run_date,\n",
+        "  fo.healthy_freshness_ratio,\n",
+        "  dq.platform_dq_pass_ratio\n",
+        "FROM maven_dev.operations.ops_data_freshness f\n",
+        "CROSS JOIN fresh_overall fo\n",
+        "CROSS JOIN dq_overall dq\n",
+        "ORDER BY f.layer, f.table_name\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1_jobs_exec_monitoring",
+      "displayName": "1. Jobs Monitoring Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p1_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 1. Lakeflow Jobs Monitoring \u2014 Executive Health & Run Timeline (M-97 / M-98 / M-138 / M-140)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Job Run Count, Success Rate (Target >= 99.5% SLO), Task Failures, Retries, Duration Trends, and Last Successful Run"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_job_name",
+            "queries": [
+              {
+                "name": "q_p1_filter_job_name_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p1_filter_job_name_1_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name",
+                    "queryName": "q_p1_filter_job_name_0_ds_ops_job_runs"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name",
+                    "queryName": "q_p1_filter_job_name_1_ds_ops_task_runs_retries"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job Name"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_trigger_type",
+            "queries": [
+              {
+                "name": "q_p1_filter_trigger_type_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "trigger_type",
+                      "expression": "`trigger_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "trigger_type",
+                    "displayName": "Trigger Type",
+                    "queryName": "q_p1_filter_trigger_type_0_ds_ops_job_runs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Trigger Type"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_status",
+            "queries": [
+              {
+                "name": "q_p1_filter_status_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status",
+                    "queryName": "q_p1_filter_status_0_ds_ops_job_runs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lifecycle Status (Running vs Failed vs Succeeded)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_run_count",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "m_runs",
+                      "expression": "MEASURE(`Total Job Runs`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_runs",
+                  "displayName": "Total Runs",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Job Runs"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_success_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "m_succ_rate",
+                      "expression": "MEASURE(`Job Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_succ_rate",
+                  "displayName": "Success Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job Success Rate (SLO >= 99.5%)"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_task_failures",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_task_fails",
+                      "expression": "MEASURE(`Task Failures Count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_task_fails",
+                  "displayName": "Failed Tasks",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task Failures"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_total_retries",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_retries",
+                      "expression": "MEASURE(`Total Task Retries`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_retries",
+                  "displayName": "Task Retries",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Task Retries"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_avg_duration",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "m_avg_dur",
+                      "expression": "MEASURE(`Avg Job Duration Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_avg_dur",
+                  "displayName": "Avg Duration (s)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Job Duration (Sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_last_success",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "last_succ_ts",
+                      "expression": "MAX(`successful_ended_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "last_succ_ts",
+                  "displayName": "Last Success"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Last Successful Run (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_job_run_timeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "started_hour",
+                      "expression": "`started_hour`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "m_runs",
+                      "expression": "MEASURE(`Total Job Runs`)"
+                    },
+                    {
+                      "name": "m_avg_dur",
+                      "expression": "MEASURE(`Avg Job Duration Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "started_hour",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run Start Window (UTC)"
+                },
+                "y": {
+                  "fieldName": "m_runs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Job Runs"
+                },
+                "color": {
+                  "fieldName": "normalized_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Lifecycle Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_avg_dur",
+                    "displayName": "Avg Duration (sec)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job Run Timeline by Lifecycle Status (Distinguishes Running, Queued, Succeeded & Failed - M-142)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_job_duration_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "m_avg_dur",
+                      "expression": "MEASURE(`Avg Job Duration Sec`)"
+                    },
+                    {
+                      "name": "m_fail_runs",
+                      "expression": "MEASURE(`Failed Job Runs`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "started_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Run Start Timestamp"
+                },
+                "y": {
+                  "fieldName": "m_avg_dur",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Duration (Seconds)"
+                },
+                "color": {
+                  "fieldName": "resource_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Job Name"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_fail_runs",
+                    "displayName": "Failed Runs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job Execution Duration Trend Over Time (Sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_runs_by_job",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "m_runs",
+                      "expression": "MEASURE(`Total Job Runs`)"
+                    },
+                    {
+                      "name": "m_succ_rate",
+                      "expression": "MEASURE(`Job Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_runs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Run Count"
+                },
+                "y": {
+                  "fieldName": "resource_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Lakeflow Job"
+                },
+                "color": {
+                  "fieldName": "normalized_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_succ_rate",
+                    "displayName": "Success Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Runs & Failures by Lakeflow Job"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_table_job_health_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "m_runs",
+                      "expression": "MEASURE(`Total Job Runs`)"
+                    },
+                    {
+                      "name": "m_fail_runs",
+                      "expression": "MEASURE(`Failed Job Runs`)"
+                    },
+                    {
+                      "name": "m_act_runs",
+                      "expression": "MEASURE(`Active Running Jobs`)"
+                    },
+                    {
+                      "name": "m_succ_rate",
+                      "expression": "MEASURE(`Job Success Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_fail_rate",
+                      "expression": "MEASURE(`Job Failure Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_avg_dur",
+                      "expression": "MEASURE(`Avg Job Duration Sec`)"
+                    },
+                    {
+                      "name": "last_succ",
+                      "expression": "MAX(`successful_ended_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name"
+                  },
+                  {
+                    "fieldName": "m_runs",
+                    "displayName": "Runs"
+                  },
+                  {
+                    "fieldName": "m_fail_runs",
+                    "displayName": "Failed"
+                  },
+                  {
+                    "fieldName": "m_act_runs",
+                    "displayName": "Active / Queued"
+                  },
+                  {
+                    "fieldName": "m_succ_rate",
+                    "displayName": "Success Rate"
+                  },
+                  {
+                    "fieldName": "m_fail_rate",
+                    "displayName": "Failure Rate"
+                  },
+                  {
+                    "fieldName": "m_avg_dur",
+                    "displayName": "Avg Duration (s)"
+                  },
+                  {
+                    "fieldName": "last_succ",
+                    "displayName": "Last Successful Run"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lakeflow Job Reliability Scorecard (Success/Failure %, Avg Duration & Last Success)"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p2_job_tasks_retries_drilldown",
+      "displayName": "2. Task Failures, Retries & Drilldown",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p2_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 2. Job Task Failures, Retry Analytics & Incident Drilldown (M-84 / M-86 / M-138)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Right-Click Any Job or Status on Page 1 to Drill Here: Task-Level Failure Counts, Retry Attempts, Termination Codes, and Error Triage"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_dt_job_name",
+            "queries": [
+              {
+                "name": "q_p2_dt_job_name_0_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p2_dt_job_name_1_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name",
+                    "queryName": "q_p2_dt_job_name_0_ds_ops_task_runs_retries"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name",
+                    "queryName": "q_p2_dt_job_name_1_ds_ops_job_runs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lakeflow Job (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_task_key",
+            "queries": [
+              {
+                "name": "q_p2_filter_task_key_0_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "task_key",
+                      "expression": "`task_key`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "task_key",
+                    "displayName": "Task Key",
+                    "queryName": "q_p2_filter_task_key_0_ds_ops_task_runs_retries"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task Key"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_term_code",
+            "queries": [
+              {
+                "name": "q_p2_filter_term_code_0_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "termination_code",
+                      "expression": "`termination_code`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "termination_code",
+                    "displayName": "Termination Code",
+                    "queryName": "q_p2_filter_term_code_0_ds_ops_task_runs_retries"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Termination / Error Code"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_run_id",
+            "queries": [
+              {
+                "name": "q_p2_filter_run_id_0_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "job_run_id",
+                      "expression": "`job_run_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-text-entry",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "job_run_id",
+                    "displayName": "Job Run ID",
+                    "queryName": "q_p2_filter_run_id_0_ds_ops_task_runs_retries"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job Run ID Search"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_task_attempts",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_att",
+                      "expression": "MEASURE(`Total Task Attempts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_att",
+                  "displayName": "Task Executions",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Task Executions"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_task_succ_pct",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_t_succ",
+                      "expression": "MEASURE(`Task Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_t_succ",
+                  "displayName": "Task Success %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task Success Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_task_fails",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_t_fail",
+                      "expression": "MEASURE(`Task Failures Count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_t_fail",
+                  "displayName": "Task Failures",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Task Executions"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_task_retries",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "m_t_ret",
+                      "expression": "MEASURE(`Total Task Retries`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_t_ret",
+                  "displayName": "Retries Triggered",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task Retry Executions"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_task_failures_retries",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "task_key",
+                      "expression": "`task_key`"
+                    },
+                    {
+                      "name": "m_t_fail",
+                      "expression": "MEASURE(`Task Failures Count`)"
+                    },
+                    {
+                      "name": "m_t_ret",
+                      "expression": "MEASURE(`Total Task Retries`)"
+                    },
+                    {
+                      "name": "m_t_dur",
+                      "expression": "MEASURE(`Avg Task Duration Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "m_t_fail",
+                      "displayName": "Task Failures"
+                    },
+                    {
+                      "fieldName": "m_t_ret",
+                      "displayName": "Task Retries"
+                    }
+                  ]
+                },
+                "y": {
+                  "fieldName": "task_key",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Task Key"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_t_dur",
+                    "displayName": "Avg Task Duration (s)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Task Failures & Retry Count by Task Key (M-84)"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_termination_codes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "termination_code",
+                      "expression": "`termination_code`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "m_att",
+                      "expression": "MEASURE(`Total Task Attempts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_att",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Task Runs"
+                },
+                "y": {
+                  "fieldName": "termination_code",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Termination / Error Code"
+                },
+                "color": {
+                  "fieldName": "normalized_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Lifecycle Status"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failures & Terminations by Error / Termination Code"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_table_task_failure_drilldown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "job_run_id",
+                      "expression": "`job_run_id`"
+                    },
+                    {
+                      "name": "task_key",
+                      "expression": "`task_key`"
+                    },
+                    {
+                      "name": "attempt_count",
+                      "expression": "`attempt_count`"
+                    },
+                    {
+                      "name": "retry_count",
+                      "expression": "`retry_count`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "termination_code",
+                      "expression": "`termination_code`"
+                    },
+                    {
+                      "name": "task_duration_sec",
+                      "expression": "`task_duration_sec`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "started_at",
+                    "displayName": "Started At (UTC)"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Job Name"
+                  },
+                  {
+                    "fieldName": "job_run_id",
+                    "displayName": "Job Run ID"
+                  },
+                  {
+                    "fieldName": "task_key",
+                    "displayName": "Task Key"
+                  },
+                  {
+                    "fieldName": "attempt_count",
+                    "displayName": "Attempts"
+                  },
+                  {
+                    "fieldName": "retry_count",
+                    "displayName": "Retries"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status"
+                  },
+                  {
+                    "fieldName": "termination_code",
+                    "displayName": "Termination / Error Code"
+                  },
+                  {
+                    "fieldName": "task_duration_sec",
+                    "displayName": "Duration (s)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job & Task Execution Failure Drilldown Ledger (Run ID, Task Key, Attempt #, Retries, Duration & Error Code)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3_declarative_pipelines_monitoring",
+      "displayName": "3. Declarative Pipelines Monitoring",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p3_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 3. Lakeflow Declarative Pipelines Monitoring (M-106 / M-139 / M-140)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Separate Pipeline Update Monitoring: Update Status, Duration, Flow Throughput (Output Rows), Quality Health, and Error Details"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_pipeline_name",
+            "queries": [
+              {
+                "name": "q_p3_filter_pipeline_name_0_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p3_filter_pipeline_name_0_ds_ops_pipeline_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_pipe_status",
+            "queries": [
+              {
+                "name": "q_p3_filter_pipe_status_0_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Update Status",
+                    "queryName": "q_p3_filter_pipe_status_0_ds_ops_pipeline_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update Lifecycle Status"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_pipe_updates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_upd",
+                  "displayName": "Updates",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Updates"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_pipe_succ",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "m_p_succ",
+                      "expression": "MEASURE(`Pipeline Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_p_succ",
+                  "displayName": "Success Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update Success Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_pipe_fails",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "m_p_fail",
+                      "expression": "MEASURE(`Failed Pipeline Updates`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_p_fail",
+                  "displayName": "Failed Updates",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Pipeline Updates"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_rows_processed",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Output Rows Processed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_rows",
+                  "displayName": "Output Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Rows Processed (Flow Output)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_pipe_last_succ",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "p_last_succ",
+                      "expression": "MAX(`successful_ended_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "p_last_succ",
+                  "displayName": "Last Success"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Last Successful Update (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_pipeline_duration_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "m_p_dur",
+                      "expression": "MEASURE(`Avg Pipeline Duration Sec`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Output Rows Processed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "started_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Update Start Timestamp"
+                },
+                "y": {
+                  "fieldName": "m_p_dur",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Update Duration (Sec)"
+                },
+                "color": {
+                  "fieldName": "resource_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pipeline"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Output Rows Processed"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Update Duration & Throughput Over Time"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_pipeline_status_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Output Rows Processed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_upd",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Update Count"
+                },
+                "y": {
+                  "fieldName": "resource_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Declarative Pipeline"
+                },
+                "color": {
+                  "fieldName": "normalized_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Output Rows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Updates by Lifecycle Status"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 7,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_table_pipeline_updates_ledger",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "duration_sec",
+                      "expression": "`duration_sec`"
+                    },
+                    {
+                      "name": "total_output_rows",
+                      "expression": "`total_output_rows`"
+                    },
+                    {
+                      "name": "error_summary",
+                      "expression": "`error_summary`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "started_at",
+                    "displayName": "Started At (UTC)"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Pipeline Name"
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status"
+                  },
+                  {
+                    "fieldName": "duration_sec",
+                    "displayName": "Duration (s)"
+                  },
+                  {
+                    "fieldName": "total_output_rows",
+                    "displayName": "Flow Output Rows"
+                  },
+                  {
+                    "fieldName": "error_summary",
+                    "displayName": "Error Detail / Diagnostic"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Update & Incident Detail Table (Update ID, Flow Throughput, Duration & Error Message)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p4_cost_freshness_dq_indicators",
+      "displayName": "4. FinOps Cost & Platform Health",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p4_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 4. FinOps Cost Attribution, Freshness & Data Quality Health Indicators (M-96 / M-98 / M-140)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Daily DBU & USD Burn by SKU/Product, Expensive Workload Ranking, Medallion Freshness SLO Status, and DQ Pass Rate Indicator"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_billing_prod",
+            "queries": [
+              {
+                "name": "q_p4_filter_billing_prod_0_ds_ops_cost_finops",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "billing_origin_product",
+                      "expression": "`billing_origin_product`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "billing_origin_product",
+                    "displayName": "Billing Product",
+                    "queryName": "q_p4_filter_billing_prod_0_ds_ops_cost_finops"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Databricks Product / Workload"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_sku",
+            "queries": [
+              {
+                "name": "q_p4_filter_sku_0_ds_ops_cost_finops",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "sku_name",
+                      "expression": "`sku_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sku_name",
+                    "displayName": "SKU Name",
+                    "queryName": "q_p4_filter_sku_0_ds_ops_cost_finops"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Compute SKU"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_total_dbus",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "m_dbus",
+                      "expression": "MEASURE(`Total DBUs Consumed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_dbus",
+                  "displayName": "Total DBUs",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total DBUs Consumed"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_est_usd",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "m_usd",
+                      "expression": "MEASURE(`Total Estimated Cost USD`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_usd",
+                  "displayName": "Est. Cost ($)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Estimated Platform Spend ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_fresh_ok",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_freshness_dq_health",
+                  "fields": [
+                    {
+                      "name": "fresh_ok",
+                      "expression": "MAX(`healthy_freshness_ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "fresh_ok",
+                  "displayName": "Freshness Healthy %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness Healthy Tables"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_dq_pass",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_freshness_dq_health",
+                  "fields": [
+                    {
+                      "name": "dq_pass",
+                      "expression": "MAX(`platform_dq_pass_ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "dq_pass",
+                  "displayName": "DQ Pass Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Platform DQ Pass Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_daily_cost_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    },
+                    {
+                      "name": "billing_origin_product",
+                      "expression": "`billing_origin_product`"
+                    },
+                    {
+                      "name": "m_usd",
+                      "expression": "MEASURE(`Total Estimated Cost USD`)"
+                    },
+                    {
+                      "name": "m_dbus",
+                      "expression": "MEASURE(`Total DBUs Consumed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "run_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Usage Date"
+                },
+                "y": {
+                  "fieldName": "m_usd",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Estimated Cost ($)"
+                },
+                "color": {
+                  "fieldName": "billing_origin_product",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Databricks Product"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_dbus",
+                    "displayName": "Total DBUs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Daily Estimated Spend ($) & DBU Burn by Product"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_expensive_skus",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "sku_name",
+                      "expression": "`sku_name`"
+                    },
+                    {
+                      "name": "billing_origin_product",
+                      "expression": "`billing_origin_product`"
+                    },
+                    {
+                      "name": "m_usd",
+                      "expression": "MEASURE(`Total Estimated Cost USD`)"
+                    },
+                    {
+                      "name": "m_dbus",
+                      "expression": "MEASURE(`Total DBUs Consumed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_usd",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Estimated Cost ($)"
+                },
+                "y": {
+                  "fieldName": "sku_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Compute SKU"
+                },
+                "color": {
+                  "fieldName": "billing_origin_product",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_dbus",
+                    "displayName": "Total DBUs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Expensive Workloads Ranked by Compute SKU ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_workload_cost",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    },
+                    {
+                      "name": "billing_origin_product",
+                      "expression": "`billing_origin_product`"
+                    },
+                    {
+                      "name": "sku_name",
+                      "expression": "`sku_name`"
+                    },
+                    {
+                      "name": "workload_ref",
+                      "expression": "`workload_ref`"
+                    },
+                    {
+                      "name": "m_dbus",
+                      "expression": "MEASURE(`Total DBUs Consumed`)"
+                    },
+                    {
+                      "name": "m_usd",
+                      "expression": "MEASURE(`Total Estimated Cost USD`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Usage Date"
+                  },
+                  {
+                    "fieldName": "billing_origin_product",
+                    "displayName": "Product"
+                  },
+                  {
+                    "fieldName": "sku_name",
+                    "displayName": "SKU"
+                  },
+                  {
+                    "fieldName": "workload_ref",
+                    "displayName": "Job / Pipeline / Cluster ID"
+                  },
+                  {
+                    "fieldName": "m_dbus",
+                    "displayName": "DBUs"
+                  },
+                  {
+                    "fieldName": "m_usd",
+                    "displayName": "Est. Cost ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Workload Cost Attribution (Job / Pipeline / Cluster DBU & USD Spend)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_freshness_indicator",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_ops_freshness_dq_health",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "slo_status",
+                      "expression": "`slo_status`"
+                    },
+                    {
+                      "name": "minutes_since_update",
+                      "expression": "MAX(`minutes_since_update`)"
+                    },
+                    {
+                      "name": "slo_target_min",
+                      "expression": "MAX(`slo_target_min`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Layer"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Table"
+                  },
+                  {
+                    "fieldName": "slo_status",
+                    "displayName": "Freshness SLO"
+                  },
+                  {
+                    "fieldName": "minutes_since_update",
+                    "displayName": "Mins Ago"
+                  },
+                  {
+                    "fieldName": "slo_target_min",
+                    "displayName": "Target (Min)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Table Freshness & DQ Operational Health Summary"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_filters_panel",
+      "displayName": "Global Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layout": [
+        {
+          "widget": {
+            "name": "gf_run_date",
+            "queries": [
+              {
+                "name": "q_gf_run_date_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_run_date_1_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_run_date_2_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_run_date_3_ds_ops_cost_finops",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_run_date_4_ds_ops_freshness_dq_health",
+                "query": {
+                  "datasetName": "ds_ops_freshness_dq_health",
+                  "fields": [
+                    {
+                      "name": "run_date",
+                      "expression": "`run_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Job Run Date",
+                    "queryName": "q_gf_run_date_0_ds_ops_job_runs"
+                  },
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Task Run Date",
+                    "queryName": "q_gf_run_date_1_ds_ops_task_runs_retries"
+                  },
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Pipeline Update Date",
+                    "queryName": "q_gf_run_date_2_ds_ops_pipeline_updates"
+                  },
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Usage Date",
+                    "queryName": "q_gf_run_date_3_ds_ops_cost_finops"
+                  },
+                  {
+                    "fieldName": "run_date",
+                    "displayName": "Health Check Date",
+                    "queryName": "q_gf_run_date_4_ds_ops_freshness_dq_health"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Run Date Range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_environment",
+            "queries": [
+              {
+                "name": "q_gf_environment_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_1_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_2_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_3_ds_ops_cost_finops",
+                "query": {
+                  "datasetName": "ds_ops_cost_finops",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_4_ds_ops_freshness_dq_health",
+                "query": {
+                  "datasetName": "ds_ops_freshness_dq_health",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_0_ds_ops_job_runs"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_1_ds_ops_task_runs_retries"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_2_ds_ops_pipeline_updates"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_3_ds_ops_cost_finops"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_4_ds_ops_freshness_dq_health"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Environment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_job_or_resource",
+            "queries": [
+              {
+                "name": "q_gf_job_or_resource_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_job_or_resource_1_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_job_or_resource_2_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "resource_name",
+                      "expression": "`resource_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Lakeflow Job",
+                    "queryName": "q_gf_job_or_resource_0_ds_ops_job_runs"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Lakeflow Job",
+                    "queryName": "q_gf_job_or_resource_1_ds_ops_task_runs_retries"
+                  },
+                  {
+                    "fieldName": "resource_name",
+                    "displayName": "Declarative Pipeline",
+                    "queryName": "q_gf_job_or_resource_2_ds_ops_pipeline_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job / Pipeline Resource"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_normalized_status",
+            "queries": [
+              {
+                "name": "q_gf_normalized_status_0_ds_ops_job_runs",
+                "query": {
+                  "datasetName": "ds_ops_job_runs",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_normalized_status_1_ds_ops_task_runs_retries",
+                "query": {
+                  "datasetName": "ds_ops_task_runs_retries",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_normalized_status_2_ds_ops_pipeline_updates",
+                "query": {
+                  "datasetName": "ds_ops_pipeline_updates",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Job Run Status",
+                    "queryName": "q_gf_normalized_status_0_ds_ops_job_runs"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Task Run Status",
+                    "queryName": "q_gf_normalized_status_1_ds_ops_task_runs_retries"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Pipeline Status",
+                    "queryName": "q_gf_normalized_status_2_ds_ops_pipeline_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Execution Status (M-142)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}
