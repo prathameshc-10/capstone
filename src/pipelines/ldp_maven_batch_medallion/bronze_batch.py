@@ -1,15 +1,21 @@
 # Databricks notebook source
+# ==============================================================================
+# Cell 1: Pipeline Configuration, ADLS Landing Root & Audit Metadata Helper
+# ==============================================================================
 import uuid
 from pyspark import pipelines as dp
 from pyspark.sql import DataFrame, functions as F
 
 # Environment-parameterized paths (set in Pipeline Settings -> Configuration / DABs)
 ENV             = spark.conf.get("maven.env", "dev").strip().lower()
-STORAGE_ACCOUNT = spark.conf.get("maven.storage_account", "adlscap").strip()
+assert ENV in {"dev", "test", "prod"}, f"Invalid maven.env '{ENV}'. Must be dev, test, or prod."
+
+STORAGE_ACCOUNT = spark.conf.get("maven.storage_account", "adlscap1").strip()
 CONTAINER       = spark.conf.get("maven.container", "capstone").strip()
+BRONZE_SCHEMA   = spark.conf.get("bronze_schema", "bronze").strip()
 BATCH_ID        = spark.conf.get("maven.batch_id", str(uuid.uuid4())).strip()
 
-# Updated base path: capstone/{env}/landing
+# Base landing zone path: capstone/{env}/landing
 LANDING_BASE = f"abfss://{CONTAINER}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{ENV}/landing"
 
 
@@ -24,6 +30,11 @@ def with_bronze_metadata(df: DataFrame, source_system: str) -> DataFrame:
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 2: Unified Config-Driven Auto Loader Registry (7 CSV + 3 JSON = 10 Tables)
+# ==============================================================================
+# Tuple format:
+#   (table_name, rel_path_under_landing, file_format, source_system, comment, schema_hints)
 BRONZE_FILE_ENTITIES = [
     # --- Original Provided Raw CSV Sources (2) ---
     (
@@ -125,6 +136,9 @@ BRONZE_FILE_ENTITIES = [
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 3: Register All 10 Bronze Streaming Tables via Auto Loader Factory (A-19)
+# ==============================================================================
 def register_autoloader_table(
     table_name: str,
     rel_path: str,
@@ -134,6 +148,8 @@ def register_autoloader_table(
     schema_hints: str = None,
 ):
     source_path = f"{LANDING_BASE}/{rel_path}/"
+    normalized_hints = " ".join(schema_hints.split()) if schema_hints else None
+    target_name = f"{BRONZE_SCHEMA}.{table_name}" if BRONZE_SCHEMA else table_name
 
     def _ingest_autoloader():
         reader = (
@@ -146,8 +162,8 @@ def register_autoloader_table(
         )
         if file_format == "csv":
             reader = reader.option("header", "true")
-        if schema_hints:
-            reader = reader.option("cloudFiles.schemaHints", schema_hints)
+        if normalized_hints:
+            reader = reader.option("cloudFiles.schemaHints", normalized_hints)
 
         return with_bronze_metadata(reader.load(source_path), source_system)
 
@@ -156,9 +172,9 @@ def register_autoloader_table(
     _ingest_autoloader.__name__ = fn_name
     _ingest_autoloader.__qualname__ = fn_name
 
-    # Apply dp.table as a regular function call instead of @dp.table
+    # Apply dp.table as a function call rather than @dp.table decorator syntax
     dp.table(
-        name=table_name,
+        name=target_name,
         comment=comment,
         table_properties={
             "quality": "bronze",

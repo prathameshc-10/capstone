@@ -1,0 +1,2223 @@
+{
+  "datasets": [
+    {
+      "name": "policies",
+      "displayName": "Policy Coverage",
+      "queryLines": [
+        "WITH baseline AS (\n",
+        " SELECT * FROM VALUES\n",
+        " ('dim_customer','email','Column mask','fn_mask_pii_email'),\n",
+        " ('dim_customer','phone','Column mask','fn_mask_pii_phone'),\n",
+        " ('dim_customer','customer_name','Column mask','fn_mask_pii_name'),\n",
+        " ('dim_customer','first_name','Column mask','fn_mask_pii_name'),\n",
+        " ('dim_customer','last_name','Column mask','fn_mask_pii_name'),\n",
+        " ('dim_customer','customer_address','Column mask','fn_mask_pii_address'),\n",
+        " ('fact_sales','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('fact_returns','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('fact_order_amendments','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('fact_order_amendment_items','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('fact_online_orders','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('fact_online_order_lines','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_customer_analytics','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_revenue_by_region','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_returns_by_month','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_amendments_summary','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_realtime_order_metrics','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('gold_inventory_status','sales_region','Row filter','fn_rls_sales_region'),\n",
+        " ('dim_product','product_cost','Column mask','fn_mask_financial_double'),\n",
+        " ('fact_sales','unit_cost','Column mask','fn_mask_financial_double'),\n",
+        " ('fact_sales','total_cost','Column mask','fn_mask_financial_double'),\n",
+        " ('fact_sales','profit','Column mask','fn_mask_financial_double'),\n",
+        " ('fact_sales','profit_margin_pct','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_revenue_by_region','total_cost','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_revenue_by_region','total_profit','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_revenue_by_region','profit_margin_pct','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_profit_by_category','total_cost','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_profit_by_category','total_profit','Column mask','fn_mask_financial_double'),\n",
+        " ('gold_profit_by_category','profit_margin_pct','Column mask','fn_mask_financial_double'),\n",
+        " ('dim_customer','customer_name','Sensitivity tag','pii'),\n",
+        " ('dim_customer','first_name','Sensitivity tag','pii'),\n",
+        " ('dim_customer','last_name','Sensitivity tag','pii'),\n",
+        " ('dim_customer','phone','Sensitivity tag','pii'),\n",
+        " ('dim_customer','email','Sensitivity tag','pii'),\n",
+        " ('dim_customer','customer_address','Sensitivity tag','pii'),\n",
+        " ('dim_product','product_cost','Sensitivity tag','financial'),\n",
+        " ('fact_sales','total_cost','Sensitivity tag','financial'),\n",
+        " ('fact_sales','unit_cost','Sensitivity tag','financial'),\n",
+        " ('fact_sales','profit','Sensitivity tag','financial'),\n",
+        " ('fact_sales','profit_margin_pct','Sensitivity tag','financial'),\n",
+        " ('gold_revenue_by_region','total_cost','Sensitivity tag','financial'),\n",
+        " ('gold_revenue_by_region','total_profit','Sensitivity tag','financial'),\n",
+        " ('gold_revenue_by_region','profit_margin_pct','Sensitivity tag','financial'),\n",
+        " ('gold_profit_by_category','total_cost','Sensitivity tag','financial'),\n",
+        " ('gold_profit_by_category','total_profit','Sensitivity tag','financial'),\n",
+        " ('gold_profit_by_category','profit_margin_pct','Sensitivity tag','financial'),\n",
+        " ('fact_online_orders','payment_method','Sensitivity tag','financial'),\n",
+        " ('fact_online_orders','payment_currency','Sensitivity tag','financial'),\n",
+        " ('fact_online_orders','order_gross_amount','Sensitivity tag','financial'),\n",
+        " ('gold_realtime_order_metrics','payment_method','Sensitivity tag','financial'),\n",
+        " ('gold_realtime_order_metrics','payment_currency','Sensitivity tag','financial'),\n",
+        " ('fact_order_amendments','currency','Sensitivity tag','financial')\n",
+        " AS b(asset,attribute,control_type,expected_rule)\n",
+        "), actual AS (\n",
+        " SELECT table_name AS asset,target_columns AS attribute,'Row filter' AS control_type,lower(filter_name) AS binding\n",
+        " FROM maven_dev.information_schema.row_filters WHERE table_schema='gold'\n",
+        " UNION ALL\n",
+        " SELECT table_name,column_name,'Column mask',lower(mask_name)\n",
+        " FROM maven_dev.information_schema.column_masks WHERE table_schema='gold'\n",
+        " UNION ALL\n",
+        " SELECT table_name,column_name,'Sensitivity tag',lower(tag_value)\n",
+        " FROM maven_dev.information_schema.column_tags WHERE schema_name='gold' AND tag_name='sensitivity'\n",
+        ")\n",
+        "SELECT b.*,CASE WHEN a.asset IS NULL THEN 'Missing or hidden'\n",
+        " WHEN a.binding=CASE WHEN b.control_type='Sensitivity tag' THEN b.expected_rule ELSE concat('maven_dev.operations.',b.expected_rule) END THEN 'Matched'\n",
+        " ELSE 'Mismatch' END AS result,\n",
+        " CASE WHEN b.control_type='Sensitivity tag' THEN a.binding ELSE split_part(a.binding,'.',-1) END AS observed_rule\n",
+        "FROM baseline b LEFT JOIN actual a USING(asset,attribute,control_type)\n",
+        "WHERE is_account_group_member('data_engineers')"
+      ],
+      "columns": [
+        {
+          "displayName": "policies_m0",
+          "description": "Coverage (%)",
+          "expression": "100.0 * COUNT_IF(`result`='Matched') / NULLIF(COUNT(*),0)"
+        },
+        {
+          "displayName": "policies_m1",
+          "description": "Expected controls",
+          "expression": "COUNT(*)"
+        },
+        {
+          "displayName": "policies_m2",
+          "description": "Verified",
+          "expression": "COUNT_IF(`result`='Matched')"
+        },
+        {
+          "displayName": "policies_m3",
+          "description": "Needs review",
+          "expression": "COUNT_IF(`result` <> 'Matched')"
+        }
+      ]
+    },
+    {
+      "name": "activity",
+      "displayName": "Access & Audit",
+      "queryLines": [
+        "WITH scoped AS (\n",
+        " SELECT event_date AS day,event_time,action_name AS action_type,response.status_code AS code,\n",
+        " lower(coalesce(request_params['securable_full_name'],request_params['full_name_arg'],request_params['table_full_name'],request_params['name'],request_params['catalog_name'])) AS obj,\n",
+        " lower(request_params['changes']) AS change_text\n",
+        " FROM system.access.audit\n",
+        " WHERE event_date BETWEEN date_sub(current_date(),29) AND current_date()\n",
+        " AND service_name='unityCatalog'\n",
+        " AND (workspace_id='7405609867279175' OR request_params['workspace_id']='7405609867279175')\n",
+        " AND is_account_group_member('data_engineers')\n",
+        "), categorized AS (\n",
+        " SELECT day,event_time,action_type,\n",
+        " CASE WHEN lower(action_type)='updatepermissions' THEN 'Permissions'\n",
+        " WHEN lower(action_type) LIKE '%owner%' THEN 'Ownership'\n",
+        " WHEN lower(action_type) RLIKE '^(create|update|delete|alter|drop)' THEN 'Object changes'\n",
+        " ELSE 'Other activity' END AS activity,\n",
+        " CASE WHEN lower(action_type)='updatepermissions' THEN\n",
+        " CASE WHEN change_text LIKE '%\"add\"%' AND change_text LIKE '%\"remove\"%' THEN 'Mixed update'\n",
+        " WHEN change_text LIKE '%\"remove\"%' THEN 'Revoke request'\n",
+        " WHEN change_text LIKE '%\"add\"%' THEN 'Grant request' ELSE 'Permission update' END\n",
+        " ELSE action_type END AS operation,\n",
+        " CASE WHEN code BETWEEN 200 AND 299 THEN 'Succeeded' WHEN code IN (401,403) THEN 'Denied'\n",
+        " WHEN code IS NULL THEN 'Unknown' ELSE 'Other response' END AS outcome,\n",
+        " CASE WHEN obj RLIKE '^maven_dev([.][a-z0-9_]+){0,2}$' THEN obj ELSE 'maven_dev (other)' END AS object_name\n",
+        " FROM scoped WHERE obj='maven_dev' OR startswith(obj,'maven_dev.')\n",
+        ")\n",
+        "SELECT day,activity,operation,outcome,object_name,count(*) AS events,max(event_time) AS last_seen\n",
+        "FROM categorized GROUP BY ALL"
+      ],
+      "columns": [
+        {
+          "displayName": "activity_m0",
+          "description": "Audit events",
+          "expression": "SUM(`events`)"
+        },
+        {
+          "displayName": "activity_m1",
+          "description": "Permission updates",
+          "expression": "SUM(IF(`activity`='Permissions' AND `outcome`='Succeeded',`events`,0))"
+        },
+        {
+          "displayName": "activity_m2",
+          "description": "Denied requests",
+          "expression": "SUM(IF(`outcome`='Denied',`events`,0))"
+        },
+        {
+          "displayName": "activity_m3",
+          "description": "Objects",
+          "expression": "COUNT(DISTINCT `object_name`)"
+        }
+      ]
+    },
+    {
+      "name": "lineage",
+      "displayName": "Data Lineage",
+      "queryLines": [
+        "WITH edges AS (\n",
+        " SELECT event_date AS day,event_time,source_table_schema AS source_layer,\n",
+        " concat(source_table_schema,'.',source_table_name) AS upstream,\n",
+        " CASE WHEN entity_type IN ('DASHBOARD_V3','DBSQL_DASHBOARD') AND target_table_full_name IS NULL THEN 'Dashboard' ELSE target_table_schema END AS destination,\n",
+        " CASE WHEN target_table_catalog='maven_dev' THEN concat(target_table_schema,'.',target_table_name)\n",
+        " WHEN entity_type IN ('DASHBOARD_V3','DBSQL_DASHBOARD') THEN concat('Dashboard · ',right(entity_id,10)) END AS downstream,\n",
+        " CASE WHEN direct_access THEN 'Direct' WHEN direct_access=false THEN 'Indirect' ELSE 'Unknown' END AS access_path\n",
+        " FROM system.access.table_lineage\n",
+        " WHERE workspace_id='7405609867279175' AND event_date BETWEEN date_sub(current_date(),29) AND current_date()\n",
+        " AND is_account_group_member('data_engineers')\n",
+        " AND source_table_catalog='maven_dev' AND source_table_schema IN ('bronze','silver','gold','semantic','operations')\n",
+        " AND source_table_name RLIKE '^[a-zA-Z0-9_]+$' AND NOT startswith(source_table_name,'__')\n",
+        " AND ((target_table_catalog='maven_dev' AND target_table_schema IN ('bronze','silver','gold','semantic','operations')\n",
+        " AND target_table_name RLIKE '^[a-zA-Z0-9_]+$' AND NOT startswith(target_table_name,'__'))\n",
+        " OR (target_table_full_name IS NULL AND entity_type IN ('DASHBOARD_V3','DBSQL_DASHBOARD') AND entity_id IS NOT NULL))\n",
+        ")\n",
+        "SELECT day,source_layer,upstream,destination,downstream,access_path,count(*) AS events,max(event_time) AS last_seen\n",
+        "FROM edges WHERE downstream IS NOT NULL GROUP BY ALL"
+      ],
+      "columns": [
+        {
+          "displayName": "lineage_m0",
+          "description": "Lineage events",
+          "expression": "SUM(`events`)"
+        },
+        {
+          "displayName": "lineage_m1",
+          "description": "Source objects",
+          "expression": "COUNT(DISTINCT `upstream`)"
+        },
+        {
+          "displayName": "lineage_m2",
+          "description": "Distinct links",
+          "expression": "COUNT(DISTINCT `upstream`, `downstream`)"
+        },
+        {
+          "displayName": "lineage_m3",
+          "description": "Dashboard reads",
+          "expression": "SUM(IF(`destination`='Dashboard',`events`,0))"
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "policiesPage",
+      "displayName": "Policy Coverage",
+      "layout": [
+        {
+          "widget": {
+            "name": "sec1",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Gold policy coverage\nDEV  ·  Compare visible Unity Catalog bindings with the controls defined in the governance scripts."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec2",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Control",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "control_type"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec3",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "asset",
+                      "expression": "`asset`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Gold object",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "asset"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec4",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "result",
+                      "expression": "`result`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Verification",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "result"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec5",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Coverage (%)",
+                      "expression": "measure(policies_m0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Coverage (%)",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Coverage (%)",
+                  "rowNumber": 0,
+                  "formatTemplate": "{{ @formatted }}%",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec6",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Expected controls",
+                      "expression": "measure(policies_m1)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Expected controls",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Expected controls",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec7",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Verified",
+                      "expression": "measure(policies_m2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Verified",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Verified",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec8",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Needs review",
+                      "expression": "measure(policies_m3)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Needs review",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Needs review",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec9",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Verified",
+                      "expression": "measure(policies_m2)"
+                    },
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(policies_m2)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "bar",
+              "version": 3,
+              "frame": {
+                "title": "Verified controls by type",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Verified",
+                  "displayName": "Verified",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "control_type",
+                  "displayName": "Control",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec10",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "Expected controls",
+                      "expression": "measure(policies_m1)"
+                    },
+                    {
+                      "name": "result",
+                      "expression": "`result`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "pie",
+              "version": 3,
+              "frame": {
+                "title": "Coverage breakdown",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Expected controls",
+                  "displayName": "Expected controls",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "result",
+                  "displayName": "Verification",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec11",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "policies",
+                  "fields": [
+                    {
+                      "name": "result",
+                      "expression": "`result`"
+                    },
+                    {
+                      "name": "asset",
+                      "expression": "`asset`"
+                    },
+                    {
+                      "name": "attribute",
+                      "expression": "`attribute`"
+                    },
+                    {
+                      "name": "control_type",
+                      "expression": "`control_type`"
+                    },
+                    {
+                      "name": "expected_rule",
+                      "expression": "`expected_rule`"
+                    },
+                    {
+                      "name": "observed_rule",
+                      "expression": "`observed_rule`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`result`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "table",
+              "version": 2,
+              "frame": {
+                "title": "Policy register · expected and observed bindings",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "result",
+                    "displayName": "Verification",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "asset",
+                    "displayName": "Gold object",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "attribute",
+                    "displayName": "Column",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "control_type",
+                    "displayName": "Control",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "expected_rule",
+                    "displayName": "Expected",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "observed_rule",
+                    "displayName": "Observed",
+                    "order": 5
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 9
+          }
+        },
+        {
+          "widget": {
+            "name": "sec12",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Scope** · The baseline includes 12 row filters, 17 masks and 23 sensitivity tags. A missing result can also mean the viewer lacks metadata access."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "activityPage",
+      "displayName": "Access & Audit",
+      "layout": [
+        {
+          "widget": {
+            "name": "sec13",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Access changes and audit activity\nDEV  ·  Last 30 days of Unity Catalog events with a recognised Maven object name. Choose Permissions to isolate access changes."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec14",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-date-range-picker",
+              "version": 2,
+              "frame": {
+                "title": "Event date",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "day"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec15",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "activity",
+                      "expression": "`activity`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Activity",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "activity"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec16",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Outcome",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "outcome"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec17",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Object",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "object_name"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec18",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Audit events",
+                      "expression": "measure(activity_m0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Audit events",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Audit events",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec19",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Permission updates",
+                      "expression": "measure(activity_m1)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Permission updates",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Permission updates",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec20",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Denied requests",
+                      "expression": "measure(activity_m2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Denied requests",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Denied requests",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec21",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Objects",
+                      "expression": "measure(activity_m3)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Objects",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Objects",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec22",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Audit events",
+                      "expression": "measure(activity_m0)"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "bar",
+              "version": 3,
+              "frame": {
+                "title": "Audit events by day",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "displayName": "Date",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Audit events",
+                  "displayName": "Audit events",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec23",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "Audit events",
+                      "expression": "measure(activity_m0)"
+                    },
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "pie",
+              "version": 3,
+              "frame": {
+                "title": "Request outcomes",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Audit events",
+                  "displayName": "Audit events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "outcome",
+                  "displayName": "Response",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec24",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "activity",
+                  "fields": [
+                    {
+                      "name": "last_seen",
+                      "expression": "`last_seen`"
+                    },
+                    {
+                      "name": "operation",
+                      "expression": "`operation`"
+                    },
+                    {
+                      "name": "object_name",
+                      "expression": "`object_name`"
+                    },
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    },
+                    {
+                      "name": "events",
+                      "expression": "`events`"
+                    },
+                    {
+                      "name": "activity",
+                      "expression": "`activity`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`last_seen`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "table",
+              "version": 2,
+              "frame": {
+                "title": "Audit log · filter by Permissions for grant and revoke requests",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "last_seen",
+                    "displayName": "Last seen",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "operation",
+                    "displayName": "Action",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "object_name",
+                    "displayName": "Object",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "outcome",
+                    "displayName": "Outcome",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "events",
+                    "displayName": "Requests",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "activity",
+                    "displayName": "Activity",
+                    "order": 5
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 9
+          }
+        },
+        {
+          "widget": {
+            "name": "sec25",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Audit scope** · Counts represent requests. A single permission update may affect several grants. Empty results can reflect delayed or unavailable telemetry."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "lineagePage",
+      "displayName": "Data Lineage",
+      "layout": [
+        {
+          "widget": {
+            "name": "sec26",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## From source tables to dashboard reads\nDEV  ·  Last 30 days of recorded dependencies. Select a source or destination to follow a specific part of the data flow."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec27",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-date-range-picker",
+              "version": 2,
+              "frame": {
+                "title": "Event date",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "day"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec28",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "source_layer",
+                      "expression": "`source_layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Source layer",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "source_layer"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec29",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "upstream",
+                      "expression": "`upstream`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Source object",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "upstream"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec30",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "destination",
+                      "expression": "`destination`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Destination",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "main_query",
+                    "fieldName": "destination"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec31",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Lineage events",
+                      "expression": "measure(lineage_m0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Lineage events",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Lineage events",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec32",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Source objects",
+                      "expression": "measure(lineage_m1)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Source objects",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Source objects",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec33",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Distinct links",
+                      "expression": "measure(lineage_m2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Distinct links",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Distinct links",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec34",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Dashboard reads",
+                      "expression": "measure(lineage_m3)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "counter",
+              "version": 2,
+              "frame": {
+                "title": "Dashboard reads",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Dashboard reads",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "sec35",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Lineage events",
+                      "expression": "measure(lineage_m0)"
+                    },
+                    {
+                      "name": "source_layer",
+                      "expression": "`source_layer`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(lineage_m0)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "bar",
+              "version": 3,
+              "frame": {
+                "title": "Lineage activity by source layer",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Lineage events",
+                  "displayName": "Lineage events",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "source_layer",
+                  "displayName": "Layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec36",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "Lineage events",
+                      "expression": "measure(lineage_m0)"
+                    },
+                    {
+                      "name": "destination",
+                      "expression": "`destination`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "pie",
+              "version": 3,
+              "frame": {
+                "title": "Destination mix",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Lineage events",
+                  "displayName": "Lineage events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "destination",
+                  "displayName": "Destination",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sec37",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "lineage",
+                  "fields": [
+                    {
+                      "name": "last_seen",
+                      "expression": "`last_seen`"
+                    },
+                    {
+                      "name": "upstream",
+                      "expression": "`upstream`"
+                    },
+                    {
+                      "name": "downstream",
+                      "expression": "`downstream`"
+                    },
+                    {
+                      "name": "access_path",
+                      "expression": "`access_path`"
+                    },
+                    {
+                      "name": "events",
+                      "expression": "`events`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`last_seen`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "table",
+              "version": 2,
+              "frame": {
+                "title": "Observed dependencies · most recent first",
+                "showTitle": true
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "last_seen",
+                    "displayName": "Last seen",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "upstream",
+                    "displayName": "Source",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "downstream",
+                    "displayName": "Destination",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "access_path",
+                    "displayName": "Access",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "events",
+                    "displayName": "Events",
+                    "order": 4
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 9
+          }
+        },
+        {
+          "widget": {
+            "name": "sec38",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Reading the evidence** · Dashboard destinations show the final ten ID characters. An absent link means no matching event was visible in this period."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#132139"
+      },
+      "widgetBorderColor": {
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
+      },
+      "selectionColor": {
+        "light": "#3156BD",
+        "dark": "#82C5FF"
+      },
+      "visualizationColors": [
+        "#168B91",
+        "#7869D4",
+        "#E59D44",
+        "#D4516A",
+        "#458AD5",
+        "#61AE83"
+      ],
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
+      "widgetPadding": 12,
+      "widgetMargin": 10,
+      "widgetCornerRadius": 12,
+      "widgetShadow": 2,
+      "fontSettings": {
+        "base": {
+          "fontFamily": "Inter"
+        },
+        "widgetTitle": {
+          "fontWeight": 650
+        }
+      },
+      "visualizationColorMappings": [
+        {
+          "value": "Matched",
+          "color": "#159988"
+        },
+        {
+          "value": "Missing or hidden",
+          "color": "#EEA024"
+        },
+        {
+          "value": "Mismatch",
+          "color": "#D64964"
+        },
+        {
+          "value": "Succeeded",
+          "color": "#159988"
+        },
+        {
+          "value": "Denied",
+          "color": "#D64964"
+        },
+        {
+          "value": "Other response",
+          "color": "#E8A23C"
+        },
+        {
+          "value": "Unknown",
+          "color": "#8292AE"
+        },
+        {
+          "value": "Dashboard",
+          "color": "#7869D4"
+        },
+        {
+          "value": "gold",
+          "color": "#D89C2A"
+        },
+        {
+          "value": "silver",
+          "color": "#8499B4"
+        },
+        {
+          "value": "bronze",
+          "color": "#BB7044"
+        },
+        {
+          "value": "semantic",
+          "color": "#108C8F"
+        }
+      ]
+    },
+    "applyModeEnabled": false
+  }
+}

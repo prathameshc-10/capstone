@@ -37,6 +37,7 @@ resources:
       notifications:
         - email_recipients:
             - ${var.alert_email}
+            - ${var.alert_email_2}
           alerts:
             - "on-update-failure"
             - "on-update-fatal-failure"

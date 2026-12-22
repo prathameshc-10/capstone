@@ -405,18 +405,46 @@ LEFT JOIN {GOLD}.dim_store   s ON inv.store_id   = s.store_id
 # COMMAND ----------
 # Cell 6: Grant Business Persona Access & Verify Zero Fan-Out
 
-PERSONA_GROUPS = [
-    "executives",
-    "regional_managers_north",
-    "regional_managers_south",
-    "data_analysts",
-    "pii_authorized",
-    "data_engineers",
-]
+# Reapply the approved DEV view grants after refreshing the views.
+if SEMANTIC.lower() == "maven_dev.semantic":
+    regional_views = [
+        "sales_transactions",
+        "regional_revenue_summary",
+        "returns_detail",
+        "monthly_returns_summary",
+        "store_inventory_health",
+    ]
+    executive_views = regional_views + ["customer_lifetime_value", "category_profit_summary"]
+    approved_views = {
+        "regional_managers_north": regional_views,
+        "regional_managers_south": regional_views,
+        "executives": executive_views,
+        "data_analysts": executive_views + ["customer_profiles"],
+    }
 
-for group in PERSONA_GROUPS:
-    spark.sql(f"GRANT USE SCHEMA ON SCHEMA {SEMANTIC} TO `{group}`")
-    spark.sql(f"GRANT SELECT ON SCHEMA {SEMANTIC} TO `{group}`")
+    # PII authorization controls masking. Read access comes from the business role.
+    for group in [*approved_views, "pii_authorized"]:
+        spark.sql(f"REVOKE SELECT ON SCHEMA {SEMANTIC} FROM `{group}`")
+
+    spark.sql(f"GRANT USE SCHEMA, SELECT ON SCHEMA {SEMANTIC} TO `data_engineers`")
+    for group, views in approved_views.items():
+        spark.sql(f"GRANT USE SCHEMA ON SCHEMA {SEMANTIC} TO `{group}`")
+        for view in views:
+            spark.sql(f"GRANT SELECT ON VIEW {SEMANTIC}.{view} TO `{group}`")
+else:
+    # Preserve the existing setup outside the DEV schema.
+    PERSONA_GROUPS = [
+        "executives",
+        "regional_managers_north",
+        "regional_managers_south",
+        "data_analysts",
+        "pii_authorized",
+        "data_engineers",
+    ]
+
+    for group in PERSONA_GROUPS:
+        spark.sql(f"GRANT USE SCHEMA ON SCHEMA {SEMANTIC} TO `{group}`")
+        spark.sql(f"GRANT SELECT ON SCHEMA {SEMANTIC} TO `{group}`")
 
 # SHOW VIEWS requires setting catalog context first instead of passing catalog.schema
 SEMANTIC_SCHEMA_NAME = SEMANTIC.split(".")[-1]

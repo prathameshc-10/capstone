@@ -6,6 +6,8 @@ without `winutils.exe` / `HADOOP_HOME` on Windows.
 """
 
 from __future__ import annotations
+from pyspark.sql import Row, functions as F
+from pyspark.sql.types import IntegerType, StringType, StructField, StructType, TimestampType
 
 import random
 import uuid
@@ -227,6 +229,7 @@ def derive_order_json_schema(spark, sample_json: str = SAMPLE_ORDER_JSON) -> str
 def _parse_kafka_json_df(df, schema, diag_paths: dict[str, str]):
     """Batch-friendly mirror of parse_kafka_json_stream (get_json_object, from_json, try_to_timestamp)."""
     from pyspark.sql import functions as F
+    from pyspark.sql.types import StringType, StructField, StructType
 
     raw_col = detect_col(df, ("raw_json_value", "raw_payload", "payload", "value"), "value")
     ingest_col = detect_col(
@@ -235,16 +238,35 @@ def _parse_kafka_json_df(df, schema, diag_paths: dict[str, str]):
     raw_str = F.col(raw_col).cast("string")
     processing_ts = F.col(ingest_col) if ingest_col in df.columns else F.current_timestamp()
 
+    corrupt_opts = {"mode": "PERMISSIVE", "columnNameOfCorruptRecord": "_corrupt_record"}
+    syntax_probe_schema = StructType([StructField("_corrupt_record", StringType(), True)])
+    schema_with_corrupt = StructType(
+        list(schema.fields) + [StructField("_corrupt_record", StringType(), True)]
+    )
+
     for col_name, json_path in diag_paths.items():
         df = df.withColumn(col_name, F.get_json_object(raw_str, json_path))
 
+    syntax_corrupt = F.from_json(raw_str, syntax_probe_schema, corrupt_opts).getField("_corrupt_record")
+    schema_corrupt = F.from_json(raw_str, schema_with_corrupt, corrupt_opts).getField("_corrupt_record")
+
     return (
-        df.withColumn("parsed", F.from_json(raw_str, schema))
+        df.withColumn(
+            "_is_malformed_json",
+            raw_str.isNull() | (F.trim(raw_str) == "") | syntax_corrupt.isNotNull(),
+        )
+        .withColumn(
+            "_is_type_mismatch",
+            (~F.col("_is_malformed_json")) & schema_corrupt.isNotNull(),
+        )
+        .withColumn("parsed", F.from_json(raw_str, schema, {"mode": "PERMISSIVE"}))
         .withColumn("dedup_event_id", F.coalesce(F.col("parsed.event_id"), F.col("diag_event_id")))
-        .withColumn("event_timestamp", F.expr("try_to_timestamp(cast(parsed.event_time AS STRING))"))
+        .withColumn(
+            "event_timestamp",
+            F.expr("try_to_timestamp(trim(cast(parsed.event_time AS STRING)))"),
+        )
         .withColumn("processing_time", processing_ts)
     )
-
 
 def stage_online_orders(df):
     """Mirrors v_online_orders_parsed from silver_streaming.ipynb."""
@@ -314,7 +336,9 @@ def stage_online_orders(df):
         .withColumn(
             "is_valid_order",
             F.coalesce(
-                F.col("parsed").isNotNull()
+                ~F.col("_is_malformed_json")
+                & ~F.col("_is_type_mismatch")
+                & F.col("parsed").isNotNull()
                 & F.col("parsed.event_id").isNotNull()
                 & F.col("parsed.order_id").isNotNull()
                 & F.col("event_timestamp").isNotNull()
@@ -330,8 +354,10 @@ def stage_online_orders(df):
         )
         .withColumn(
             "quarantine_reason",
-            F.when(
-                F.col("parsed").isNull() & F.col("diag_event_id").isNotNull(),
+            F.when(F.col("_is_malformed_json"), F.lit("MALFORMED_JSON_SYNTAX"))
+            .when(
+                F.col("_is_type_mismatch")
+                | (F.col("parsed").isNull() & F.col("diag_event_id").isNotNull()),
                 F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"),
             )
             .when(F.col("parsed").isNull(), F.lit("MALFORMED_JSON_SYNTAX"))
@@ -447,7 +473,9 @@ def stage_inventory_events(df):
         parsed.withColumn(
             "is_valid_inventory",
             F.coalesce(
-                F.col("parsed").isNotNull()
+                ~F.col("_is_malformed_json")
+                & ~F.col("_is_type_mismatch")
+                & F.col("parsed").isNotNull()
                 & valid_keys_cond
                 & F.col("event_timestamp").isNotNull()
                 & valid_ids_pos_cond
@@ -459,8 +487,10 @@ def stage_inventory_events(df):
         )
         .withColumn(
             "quarantine_reason",
-            F.when(
-                F.col("parsed").isNull() & F.col("diag_event_id").isNotNull(),
+            F.when(F.col("_is_malformed_json"), F.lit("MALFORMED_JSON_SYNTAX"))
+            .when(
+                F.col("_is_type_mismatch")
+                | (F.col("parsed").isNull() & F.col("diag_event_id").isNotNull()),
                 F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"),
             )
             .when(F.col("parsed").isNull(), F.lit("MALFORMED_JSON_SYNTAX"))
@@ -550,10 +580,10 @@ def parse_flexible_date(col_name: str):
 
 
 def parse_flexible_timestamp(col_name: str):
-    """ANSI-safe timestamp parser via try_to_timestamp(cast(`col` AS STRING))."""
+    """ANSI-safe timestamp parser via try_to_timestamp(trim(cast(`col` AS STRING)))."""
     from pyspark.sql import functions as F
 
-    return F.expr(f"try_to_timestamp(cast(`{col_name}` AS STRING))")
+    return F.expr(f"try_to_timestamp(trim(cast(`{col_name}` AS STRING)))")
 
 
 def cast_columns(df, type_map: dict[str, str], only_if_present: bool = False):

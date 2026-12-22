@@ -1,0 +1,4367 @@
+{
+  "datasets": [
+    {
+      "name": "ops0",
+      "displayName": "Cost & Usage",
+      "queryLines": [
+        "WITH names AS (SELECT env,job_id,max(job_name) AS job_name FROM maven_dev.operations.ops_job_runs GROUP BY env,job_id)\n",
+        "SELECT c.env, usage_date AS day, billing_origin_product AS service, sku_name AS sku,\n",
+        " CASE WHEN c.job_id IS NOT NULL THEN coalesce(n.job_name,concat('Job ',c.job_id))\n",
+        " WHEN pipeline_id IS NOT NULL THEN concat('Pipeline ',left(pipeline_id,8))\n",
+        " WHEN cluster_id IS NOT NULL THEN concat('Cluster ',cluster_id)\n",
+        " ELSE concat(billing_origin_product,' · shared') END AS workload,\n",
+        " sum(total_dbus) AS dbus,sum(estimated_cost_usd) AS cost,\n",
+        " sum(IF(total_dbus>0 AND coalesce(estimated_cost_usd,0)=0,total_dbus,0)) AS zero_dbus\n",
+        "FROM maven_dev.operations.ops_cost_usage c LEFT JOIN names n ON c.env=n.env AND c.job_id=n.job_id\n",
+        "GROUP BY ALL\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_cost",
+          "description": "Estimated cost",
+          "expression": "SUM(`cost`)"
+        },
+        {
+          "displayName": "metric_dbus",
+          "description": "Usage · DBUs",
+          "expression": "SUM(`dbus`)"
+        },
+        {
+          "displayName": "metric_zero",
+          "description": "DBUs without cost",
+          "expression": "SUM(`zero_dbus`)"
+        },
+        {
+          "displayName": "metric_work",
+          "description": "Workload groups",
+          "expression": "COUNT(DISTINCT `workload`)"
+        }
+      ]
+    },
+    {
+      "name": "ops1",
+      "displayName": "Jobs",
+      "queryLines": [
+        "WITH tasks AS (\n",
+        "SELECT workspace_id,env,job_id,job_run_id,\n",
+        " count_if(run_status IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED')) AS task_errors,\n",
+        " concat_ws(', ',sort_array(collect_set(IF(run_status IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'),task_key,NULL)))) AS failed_tasks,\n",
+        " count(task_key)-count(distinct task_key) AS repeats\n",
+        "FROM maven_dev.operations.ops_job_task_runs GROUP BY ALL)\n",
+        "SELECT j.env, date(j.started_at) AS day,j.started_at, j.job_name AS job, j.run_id, j.trigger_type,\n",
+        " j.run_status AS status, j.termination_code, round(j.duration_sec/60.0,2) AS minutes,\n",
+        " IF(j.run_status IN ('SUCCEEDED','SUCCESS'),j.ended_at,NULL) AS success_time,\n",
+        " t.task_errors,t.failed_tasks,t.repeats\n",
+        "FROM maven_dev.operations.ops_job_runs j LEFT JOIN tasks t\n",
+        "ON j.workspace_id=t.workspace_id AND j.job_id=t.job_id AND j.env=t.env AND j.run_id=t.job_run_id\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_runs",
+          "description": "Job runs",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "metric_fail",
+          "description": "Failed runs",
+          "expression": "COUNT_IF(`status` IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'))"
+        },
+        {
+          "displayName": "metric_ok",
+          "description": "Success rate",
+          "expression": "100.0*COUNT_IF(`status` IN ('SUCCEEDED','SUCCESS'))/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "metric_bad",
+          "description": "Failure rate",
+          "expression": "100.0*COUNT_IF(`status` IN ('FAILED','ERROR','TIMEDOUT','TIMED_OUT','UPSTREAM_FAILED'))/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "metric_dur",
+          "description": "Mean duration (min)",
+          "expression": "AVG(`minutes`)"
+        },
+        {
+          "displayName": "metric_errors",
+          "description": "Task failures",
+          "expression": "SUM(`task_errors`)"
+        },
+        {
+          "displayName": "metric_retries",
+          "description": "Extra task attempts",
+          "expression": "SUM(`repeats`)"
+        },
+        {
+          "displayName": "metric_last",
+          "description": "Last success",
+          "expression": "MAX(`success_time`)"
+        }
+      ]
+    },
+    {
+      "name": "ops2",
+      "displayName": "Declarative Pipelines",
+      "queryLines": [
+        "WITH logs AS (\n",
+        " SELECT origin.update_id AS uid, origin.flow_name AS flow_name, timestamp AS event_ts,\n",
+        " get_json_object(details,'$.flow_progress.status') AS flow_state\n",
+        " FROM maven_dev.operations.ldp_batch_event_log WHERE event_type='flow_progress'\n",
+        " UNION ALL\n",
+        " SELECT origin.update_id, origin.flow_name, timestamp, get_json_object(details,'$.flow_progress.status')\n",
+        " FROM maven_dev.operations.ldp_streaming_event_log WHERE event_type='flow_progress'\n",
+        "), latest AS (\n",
+        " SELECT uid, flow_name, max_by(flow_state,event_ts) AS flow_state\n",
+        " FROM logs WHERE flow_name IS NOT NULL AND flow_state IS NOT NULL GROUP BY uid, flow_name\n",
+        "), progress AS (\n",
+        " SELECT uid, count(*) AS observed_flows, count_if(flow_state='COMPLETED') AS completed_flows,\n",
+        " count_if(flow_state='FAILED') AS failed_flows FROM latest GROUP BY uid\n",
+        "), checks AS (\n",
+        " SELECT env,pipeline_name,update_id,sum(failed_records) AS failed_checks,\n",
+        " sum(total_records) AS evaluations FROM maven_dev.operations.ops_dq_rule_results\n",
+        " GROUP BY env,pipeline_name,update_id\n",
+        ")\n",
+        "SELECT p.env,date(p.started_at) AS day,p.started_at,p.pipeline_name AS pipeline,p.update_id,\n",
+        " p.run_status AS status,coalesce(p.latest_state,p.run_status,'UNKNOWN') AS state,\n",
+        " round(p.duration_sec/60.0,2) AS minutes,p.total_output_rows AS output_rows,\n",
+        " IF(p.run_status='COMPLETED',round(p.total_output_rows/nullif(p.duration_sec,0),2),NULL) AS rows_sec,\n",
+        " p.collected_at, p.ended_at, f.observed_flows, f.completed_flows, f.failed_flows, q.failed_checks, q.evaluations,\n",
+        " CASE WHEN p.error_message IS NOT NULL THEN\n",
+        " coalesce(nullif(regexp_extract(p.error_message,'[A-Z][A-Z0-9_]{2,}_[A-Z0-9_]+',0),''),'See update log')\n",
+        " WHEN p.run_status='FAILED' THEN 'See update log' END AS error_code\n",
+        "FROM maven_dev.operations.ops_pipeline_runs p\n",
+        "LEFT JOIN progress f ON f.uid=p.update_id\n",
+        "LEFT JOIN checks q ON p.env=q.env AND p.pipeline_name=q.pipeline_name AND p.update_id=q.update_id"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_runs",
+          "description": "Updates",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "metric_ok",
+          "description": "Completed",
+          "expression": "COUNT_IF(`status`='COMPLETED')"
+        },
+        {
+          "displayName": "metric_fail",
+          "description": "Failed updates",
+          "expression": "COUNT_IF(`status`='FAILED')"
+        },
+        {
+          "displayName": "metric_waiting",
+          "description": "Waiting for resources",
+          "expression": "COUNT_IF(`state`='WAITING_FOR_RESOURCES')"
+        },
+        {
+          "displayName": "metric_dur",
+          "description": "Minutes",
+          "expression": "AVG(IF(`status`='COMPLETED',`minutes`,NULL))"
+        },
+        {
+          "displayName": "metric_output",
+          "description": "Output rows",
+          "expression": "SUM(`output_rows`)"
+        },
+        {
+          "displayName": "pipeline_metric_0",
+          "description": "Success rate",
+          "expression": "100.0*COUNT_IF(`status`='COMPLETED')/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "pipeline_metric_1",
+          "description": "Failure rate",
+          "expression": "100.0*COUNT_IF(`status`='FAILED')/NULLIF(COUNT(1),0)"
+        },
+        {
+          "displayName": "pipeline_metric_2",
+          "description": "Last success",
+          "expression": "MAX(IF(`status`='COMPLETED',`ended_at`,NULL))"
+        },
+        {
+          "displayName": "pipeline_metric_3",
+          "description": "Failed checks",
+          "expression": "SUM(`failed_checks`)"
+        }
+      ]
+    },
+    {
+      "name": "ops3",
+      "displayName": "Data Freshness",
+      "queryLines": [
+        "SELECT env,layer,table_name AS dataset,checked_at,latest_record_ts AS latest_data,\n",
+        " minutes_since_update AS age_min,slo_target_min AS target_min,\n",
+        " CASE WHEN minutes_since_update<0 THEN 'Future timestamp' WHEN minutes_since_update IS NULL THEN 'Unknown'\n",
+        " WHEN slo_status='BREACHED' THEN 'Breached' WHEN slo_status='HEALTHY' THEN 'Healthy' ELSE 'Unknown' END AS status,\n",
+        " greatest(minutes_since_update-slo_target_min,0) AS overdue_min, row_count AS records\n",
+        "FROM maven_dev.operations.ops_data_freshness\n",
+        "QUALIFY row_number() OVER(PARTITION BY env,layer,table_name ORDER BY checked_at DESC)=1\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_tables",
+          "description": "Monitored tables",
+          "expression": "COUNT(1)"
+        },
+        {
+          "displayName": "metric_breach",
+          "description": "Target breaches",
+          "expression": "COUNT_IF(`status`='Breached')"
+        },
+        {
+          "displayName": "metric_future",
+          "description": "Future timestamps",
+          "expression": "COUNT_IF(`status`='Future timestamp')"
+        },
+        {
+          "displayName": "metric_ok",
+          "description": "Healthy tables",
+          "expression": "COUNT_IF(`status`='Healthy')"
+        },
+        {
+          "displayName": "metric_late",
+          "description": "Overdue minutes",
+          "expression": "MAX(`overdue_min`)"
+        }
+      ]
+    },
+    {
+      "name": "pipeline_rules",
+      "displayName": "Pipeline quality by update and rule",
+      "queryLines": [
+        "SELECT p.env, date(p.started_at) AS day, p.pipeline_name AS pipeline,\n",
+        " coalesce(p.latest_state,p.run_status,'UNKNOWN') AS state, p.update_id,\n",
+        " r.dataset_name, r.expectation_name, r.severity, r.failed_records, r.total_records,\n",
+        " round(100.0*r.passed_records/nullif(r.total_records,0),2) AS pass_pct, r.event_timestamp\n",
+        "FROM maven_dev.operations.ops_dq_rule_results r\n",
+        "INNER JOIN maven_dev.operations.ops_pipeline_runs p\n",
+        " ON p.env=r.env AND p.pipeline_name=r.pipeline_name AND p.update_id=r.update_id"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1",
+      "displayName": "Cost & Usage",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm1",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Where is compute spend concentrated?\nCompare daily compute usage with estimated spend. Select a service to identify its most expensive workloads."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E4E9FF",
+                "dark": "#22294D"
+              },
+              "widgetBorderColor": {
+                "light": "#D6DBFC",
+                "dark": "#303754"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm2",
+            "queries": [
+              {
+                "name": "filter1",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Environment",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter1",
+                    "fieldName": "env"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm3",
+            "queries": [
+              {
+                "name": "filter2",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-date-range-picker",
+              "version": 2,
+              "frame": {
+                "title": "Date range",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter2",
+                    "fieldName": "day"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm4",
+            "queries": [
+              {
+                "name": "filter3",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "service",
+                      "expression": "`service`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Billing service",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter3",
+                    "fieldName": "service"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm5",
+            "queries": [
+              {
+                "name": "filter4",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "workload",
+                      "expression": "`workload`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Workload",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter4",
+                    "fieldName": "workload"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm6",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Estimated cost",
+                      "expression": "measure(metric_cost)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Estimated cost"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Estimated cost",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm7",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Usage · DBUs",
+                      "expression": "measure(metric_dbus)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Usage (DBUs)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Usage · DBUs",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm8",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "DBUs without cost",
+                      "expression": "measure(metric_zero)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Unpriced DBUs"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "DBUs without cost",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm9",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Workload groups",
+                      "expression": "measure(metric_work)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Workload groups"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Workload groups",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm10",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Estimated cost",
+                      "expression": "measure(metric_cost)"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "frame": {
+                "showTitle": true,
+                "title": "Daily estimated cost ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "Estimated cost",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Estimated cost"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm11",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Estimated cost",
+                      "expression": "measure(metric_cost)"
+                    },
+                    {
+                      "name": "service",
+                      "expression": "`service`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Spend by service"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Estimated cost",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Estimated cost"
+                },
+                "color": {
+                  "fieldName": "service",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Service"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm12",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Estimated cost",
+                      "expression": "measure(metric_cost)"
+                    },
+                    {
+                      "name": "workload",
+                      "expression": "`workload`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_cost)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Most expensive workloads ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Estimated cost",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Estimated cost"
+                },
+                "y": {
+                  "fieldName": "workload",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Workload"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm13",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "Usage · DBUs",
+                      "expression": "measure(metric_dbus)"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Daily usage (DBUs)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "Usage · DBUs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Usage · DBUs"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 12,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm14",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops0",
+                  "fields": [
+                    {
+                      "name": "cost",
+                      "expression": "`cost`"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    },
+                    {
+                      "name": "service",
+                      "expression": "`service`"
+                    },
+                    {
+                      "name": "workload",
+                      "expression": "`workload`"
+                    },
+                    {
+                      "name": "sku",
+                      "expression": "`sku`"
+                    },
+                    {
+                      "name": "dbus",
+                      "expression": "`dbus`"
+                    },
+                    {
+                      "name": "zero_dbus",
+                      "expression": "`zero_dbus`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`cost`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Cost by workload and day",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "cost",
+                    "displayName": "Est. USD",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "day",
+                    "displayName": "Usage date",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "service",
+                    "displayName": "Service",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "workload",
+                    "displayName": "Workload",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "sku",
+                    "displayName": "SKU",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "dbus",
+                    "displayName": "DBUs",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "zero_dbus",
+                    "displayName": "DBUs without cost",
+                    "order": 6
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 22,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm15",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Metric notes**   ·   Costs are estimates in USD. Unpriced DBUs have a zero or missing cost. Shared usage has no workload ID."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 30,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p2",
+      "displayName": "Jobs",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm16",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Job reliability\nSelect a job and status to trace a failed run to its task names and termination code."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E4E9FF",
+                "dark": "#22294D"
+              },
+              "widgetBorderColor": {
+                "light": "#D6DBFC",
+                "dark": "#303754"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm17",
+            "queries": [
+              {
+                "name": "filter16",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Environment",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter16",
+                    "fieldName": "env"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm18",
+            "queries": [
+              {
+                "name": "filter17",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-date-range-picker",
+              "version": 2,
+              "frame": {
+                "title": "Date range",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter17",
+                    "fieldName": "day"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm19",
+            "queries": [
+              {
+                "name": "filter18",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "job",
+                      "expression": "`job`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Job",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter18",
+                    "fieldName": "job"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm20",
+            "queries": [
+              {
+                "name": "filter19",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Status",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter19",
+                    "fieldName": "status"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm21",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Job runs",
+                      "expression": "measure(metric_runs)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Job runs"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Job runs",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm22",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Success rate",
+                      "expression": "measure(metric_ok)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Success rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Success rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm23",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Failed runs",
+                      "expression": "measure(metric_fail)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failed runs"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failed runs",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm24",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Failure rate",
+                      "expression": "measure(metric_bad)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failure rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failure rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm25",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Job runs",
+                      "expression": "measure(metric_runs)"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Run timeline by start date"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "Job runs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Job runs"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm26",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Job runs",
+                      "expression": "measure(metric_runs)"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Run outcomes"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Job runs",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Job runs"
+                },
+                "color": {
+                  "fieldName": "status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Status"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 8,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm27",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Task failures",
+                      "expression": "measure(metric_errors)"
+                    },
+                    {
+                      "name": "job",
+                      "expression": "`job`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_errors)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Failed task attempts by job"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Task failures",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Task failures"
+                },
+                "y": {
+                  "fieldName": "job",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Job"
+                },
+                "color": {
+                  "fieldName": "job",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Job"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm28",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    },
+                    {
+                      "name": "Minutes",
+                      "expression": "measure(metric_dur)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Average job duration by start date (min)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "displayName": "Start date",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Minutes",
+                  "displayName": "Minutes",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 14,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm29",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "job",
+                      "expression": "`job`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "minutes",
+                      "expression": "`minutes`"
+                    },
+                    {
+                      "name": "task_errors",
+                      "expression": "`task_errors`"
+                    },
+                    {
+                      "name": "failed_tasks",
+                      "expression": "`failed_tasks`"
+                    },
+                    {
+                      "name": "repeats",
+                      "expression": "`repeats`"
+                    },
+                    {
+                      "name": "termination_code",
+                      "expression": "`termination_code`"
+                    },
+                    {
+                      "name": "run_id",
+                      "expression": "`run_id`"
+                    },
+                    {
+                      "name": "success_time",
+                      "expression": "`success_time`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`started_at`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Run history and failed tasks",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "started_at",
+                    "displayName": "Run start",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "job",
+                    "displayName": "Job",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Outcome",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "minutes",
+                    "displayName": "Minutes",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "task_errors",
+                    "displayName": "Task failures",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "failed_tasks",
+                    "displayName": "Failed tasks",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "repeats",
+                    "displayName": "Extra attempts",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "termination_code",
+                    "displayName": "Termination",
+                    "order": 7
+                  },
+                  {
+                    "fieldName": "run_id",
+                    "displayName": "Run ID",
+                    "order": 8
+                  },
+                  {
+                    "fieldName": "success_time",
+                    "displayName": "Successful finish",
+                    "order": 9
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 20,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm30",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Run metrics** · Rates include all runs. Repeated task keys estimate retries. A blank task count means no matching task records."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm31",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Task failures",
+                      "expression": "measure(metric_errors)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Task failures"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Task failures",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm32",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Extra task attempts",
+                      "expression": "measure(metric_retries)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Est. retries"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Extra task attempts",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm33",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Mean duration (min)",
+                      "expression": "measure(metric_dur)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Mean duration (min)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Mean duration (min)",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm34",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops1",
+                  "fields": [
+                    {
+                      "name": "Last success",
+                      "expression": "measure(metric_last)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Last success"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Last success",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p3",
+      "displayName": "Declarative Pipelines",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm35",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Pipeline updates\nCompare completion, waiting states and output volume. Select a pipeline to inspect individual updates."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E4E9FF",
+                "dark": "#22294D"
+              },
+              "widgetBorderColor": {
+                "light": "#D6DBFC",
+                "dark": "#303754"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm36",
+            "queries": [
+              {
+                "name": "filter35",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter35_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Environment",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter35",
+                    "fieldName": "env"
+                  },
+                  {
+                    "queryName": "filter35_rules",
+                    "fieldName": "env"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm37",
+            "queries": [
+              {
+                "name": "filter36",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter36_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-date-range-picker",
+              "version": 2,
+              "frame": {
+                "title": "Date range",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter36",
+                    "fieldName": "day"
+                  },
+                  {
+                    "queryName": "filter36_rules",
+                    "fieldName": "day"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm38",
+            "queries": [
+              {
+                "name": "filter37",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter37_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Pipeline",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter37",
+                    "fieldName": "pipeline"
+                  },
+                  {
+                    "queryName": "filter37_rules",
+                    "fieldName": "pipeline"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm39",
+            "queries": [
+              {
+                "name": "filter38",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "state",
+                      "expression": "`state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter38_rules",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "state",
+                      "expression": "`state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Latest state",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter38",
+                    "fieldName": "state"
+                  },
+                  {
+                    "queryName": "filter38_rules",
+                    "fieldName": "state"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm40",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Updates",
+                      "expression": "measure(metric_runs)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Updates"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Updates",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm41",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Completed",
+                      "expression": "measure(metric_ok)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Completed"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Completed",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm42",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Failed updates",
+                      "expression": "measure(metric_fail)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failed updates"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failed updates",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm43",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Waiting for resources",
+                      "expression": "measure(metric_waiting)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Waiting for compute"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Waiting for resources",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm44",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Updates",
+                      "expression": "measure(metric_runs)"
+                    },
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Updates by start date"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "Updates",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Updates"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm45",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Updates",
+                      "expression": "measure(metric_runs)"
+                    },
+                    {
+                      "name": "state",
+                      "expression": "`state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Latest recorded state"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Updates",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Updates"
+                },
+                "color": {
+                  "fieldName": "state",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Latest state"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 8,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm46",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    },
+                    {
+                      "name": "Minutes",
+                      "expression": "measure(metric_dur)"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`day`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Average completed update duration by date (min)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "displayName": "Start date",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "Minutes",
+                  "displayName": "Minutes",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm47",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Output rows",
+                      "expression": "measure(metric_output)"
+                    },
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_output)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Output rows by pipeline"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Output rows",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Output rows"
+                },
+                "y": {
+                  "fieldName": "pipeline",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Pipeline"
+                },
+                "color": {
+                  "fieldName": "pipeline",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Pipeline"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 14,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm48",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    },
+                    {
+                      "name": "state",
+                      "expression": "`state`"
+                    },
+                    {
+                      "name": "error_code",
+                      "expression": "`error_code`"
+                    },
+                    {
+                      "name": "failed_checks",
+                      "expression": "`failed_checks`"
+                    },
+                    {
+                      "name": "completed_flows",
+                      "expression": "`completed_flows`"
+                    },
+                    {
+                      "name": "observed_flows",
+                      "expression": "`observed_flows`"
+                    },
+                    {
+                      "name": "failed_flows",
+                      "expression": "`failed_flows`"
+                    },
+                    {
+                      "name": "minutes",
+                      "expression": "`minutes`"
+                    },
+                    {
+                      "name": "output_rows",
+                      "expression": "`output_rows`"
+                    },
+                    {
+                      "name": "rows_sec",
+                      "expression": "`rows_sec`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    },
+                    {
+                      "name": "collected_at",
+                      "expression": "`collected_at`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`started_at`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Update history · flow progress, quality and incident codes",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "started_at",
+                    "displayName": "Start",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "pipeline",
+                    "displayName": "Pipeline",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "state",
+                    "displayName": "State",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "error_code",
+                    "displayName": "Error code",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "failed_checks",
+                    "displayName": "Failed checks",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "completed_flows",
+                    "displayName": "Flows complete",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "observed_flows",
+                    "displayName": "Flows observed",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "failed_flows",
+                    "displayName": "Flows failed",
+                    "order": 7
+                  },
+                  {
+                    "fieldName": "minutes",
+                    "displayName": "Minutes",
+                    "order": 8
+                  },
+                  {
+                    "fieldName": "output_rows",
+                    "displayName": "Rows",
+                    "order": 9
+                  },
+                  {
+                    "fieldName": "rows_sec",
+                    "displayName": "Rows/sec",
+                    "order": 10
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID",
+                    "order": 11
+                  },
+                  {
+                    "fieldName": "collected_at",
+                    "displayName": "Collected",
+                    "order": 12
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 20,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm49",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Coverage** · Rates include all updates. Flow counts use the last recorded status per observed flow. Blank quality values mean no reported result. Use the update ID to inspect the full error log."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 36,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_0",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Success rate",
+                      "expression": "measure(pipeline_metric_0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Success rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Success rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Failure rate",
+                      "expression": "measure(pipeline_metric_1)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failure rate"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failure rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_2",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Last success",
+                      "expression": "measure(pipeline_metric_2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Last success"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Last success",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_metric_3",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops2",
+                  "fields": [
+                    {
+                      "name": "Failed checks",
+                      "expression": "measure(pipeline_metric_3)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Failed checks"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Failed checks",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 6,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm_pipeline_rules",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pipeline_rules",
+                  "fields": [
+                    {
+                      "name": "pipeline",
+                      "expression": "`pipeline`"
+                    },
+                    {
+                      "name": "dataset_name",
+                      "expression": "`dataset_name`"
+                    },
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "failed_records",
+                      "expression": "`failed_records`"
+                    },
+                    {
+                      "name": "total_records",
+                      "expression": "`total_records`"
+                    },
+                    {
+                      "name": "pass_pct",
+                      "expression": "`pass_pct`"
+                    },
+                    {
+                      "name": "event_timestamp",
+                      "expression": "`event_timestamp`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`failed_records`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Quality by dataset and rule · highest failure counts first",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "pipeline",
+                    "displayName": "Pipeline",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "dataset_name",
+                    "displayName": "Dataset",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "expectation_name",
+                    "displayName": "Rule",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Severity",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "failed_records",
+                    "displayName": "Failed",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "total_records",
+                    "displayName": "Checked",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "pass_pct",
+                    "displayName": "Pass (%)",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "event_timestamp",
+                    "displayName": "Event time",
+                    "order": 7
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID",
+                    "order": 8
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 12,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p4",
+      "displayName": "Data Freshness",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm50",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Which tables missed their freshness target?\nReview the most recent check for each table. Future timestamps may indicate a clock or source data issue."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E4E9FF",
+                "dark": "#22294D"
+              },
+              "widgetBorderColor": {
+                "light": "#D6DBFC",
+                "dark": "#303754"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm51",
+            "queries": [
+              {
+                "name": "filter50",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Environment",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter50",
+                    "fieldName": "env"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm52",
+            "queries": [
+              {
+                "name": "filter51",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Layer",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter51",
+                    "fieldName": "layer"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm53",
+            "queries": [
+              {
+                "name": "filter52",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Status",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter52",
+                    "fieldName": "status"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm54",
+            "queries": [
+              {
+                "name": "filter53",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "dataset",
+                      "expression": "`dataset`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "widgetType": "filter-multi-select",
+              "version": 2,
+              "frame": {
+                "title": "Table",
+                "showTitle": true
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "queryName": "filter53",
+                    "fieldName": "dataset"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm55",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Monitored tables",
+                      "expression": "measure(metric_tables)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Monitored tables"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Monitored tables",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm56",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Target breaches",
+                      "expression": "measure(metric_breach)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Target breaches"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Target breaches",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              },
+              "widgetBorderColor": {
+                "light": "#FCE2E7",
+                "dark": "#482735"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm57",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Future timestamps",
+                      "expression": "measure(metric_future)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Future timestamps"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Future timestamps",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm58",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Healthy tables",
+                      "expression": "measure(metric_ok)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Healthy tables"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Healthy tables",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm59",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Overdue minutes",
+                      "expression": "measure(metric_late)"
+                    },
+                    {
+                      "name": "dataset",
+                      "expression": "`dataset`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_late)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Minutes past target by table"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Overdue minutes",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Overdue minutes"
+                },
+                "y": {
+                  "fieldName": "dataset",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Table"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 7,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm60",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Monitored tables",
+                      "expression": "measure(metric_tables)"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "frame": {
+                "showTitle": true,
+                "title": "Latest check results"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "angle": {
+                  "fieldName": "Monitored tables",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Monitored tables"
+                },
+                "color": {
+                  "fieldName": "status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Status"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "mm61",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Target breaches",
+                      "expression": "measure(metric_breach)"
+                    },
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Breaches by data layer"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Layer"
+                },
+                "y": {
+                  "fieldName": "Target breaches",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Target breaches"
+                },
+                "color": {
+                  "fieldName": "layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Layer"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm62",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "Monitored tables",
+                      "expression": "measure(metric_tables)"
+                    },
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_tables)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Tables monitored by layer"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Monitored tables",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Monitored tables"
+                },
+                "y": {
+                  "fieldName": "layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Layer"
+                },
+                "color": {
+                  "fieldName": "layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Layer"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 16,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm63",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ops3",
+                  "fields": [
+                    {
+                      "name": "dataset",
+                      "expression": "`dataset`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    },
+                    {
+                      "name": "age_min",
+                      "expression": "`age_min`"
+                    },
+                    {
+                      "name": "target_min",
+                      "expression": "`target_min`"
+                    },
+                    {
+                      "name": "overdue_min",
+                      "expression": "`overdue_min`"
+                    },
+                    {
+                      "name": "latest_data",
+                      "expression": "`latest_data`"
+                    },
+                    {
+                      "name": "checked_at",
+                      "expression": "`checked_at`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`overdue_min`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Latest check for each table",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "dataset",
+                    "displayName": "Table",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Check result",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Layer",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "age_min",
+                    "displayName": "Age (min)",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "target_min",
+                    "displayName": "Target (min)",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "overdue_min",
+                    "displayName": "Overdue (min)",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "latest_data",
+                    "displayName": "Latest record",
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "checked_at",
+                    "displayName": "Checked at",
+                    "order": 7
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 22,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm64",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Metric notes**   ·   Age is measured at check time. Minutes overdue show how far the data exceeded its freshness target."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 30,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#132139"
+      },
+      "widgetBorderColor": {
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
+      },
+      "selectionColor": {
+        "light": "#3156BD",
+        "dark": "#82C5FF"
+      },
+      "visualizationColors": [
+        "#3156BD",
+        "#07857F",
+        "#DB7542",
+        "#C24668",
+        "#408CC0",
+        "#AD8525",
+        "#8D67B6",
+        "#489865",
+        "#556A91",
+        "#B9578D"
+      ],
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
+      "widgetPadding": 12,
+      "widgetMargin": 10,
+      "widgetCornerRadius": 12,
+      "widgetShadow": 2,
+      "fontSettings": {
+        "base": {
+          "fontFamily": "Inter"
+        },
+        "widgetTitle": {
+          "fontWeight": 650
+        }
+      },
+      "visualizationColorMappings": [
+        {
+          "value": "SUCCEEDED",
+          "color": "#009B83"
+        },
+        {
+          "value": "COMPLETED",
+          "color": "#009B83"
+        },
+        {
+          "value": "FAILED",
+          "color": "#DF425D"
+        },
+        {
+          "value": "ERROR",
+          "color": "#DF425D"
+        },
+        {
+          "value": "WAITING_FOR_RESOURCES",
+          "color": "#EEA024"
+        },
+        {
+          "value": "CANCELED",
+          "color": "#8292AE"
+        },
+        {
+          "value": "CANCELLED",
+          "color": "#8292AE"
+        },
+        {
+          "value": "Healthy",
+          "color": "#009B83"
+        },
+        {
+          "value": "Breached",
+          "color": "#DF425D"
+        },
+        {
+          "value": "Future timestamp",
+          "color": "#EEA024"
+        }
+      ]
+    },
+    "applyModeEnabled": false
+  }
+}

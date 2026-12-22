@@ -1,8 +1,6 @@
 # Databricks notebook source
-# Databricks notebook source
 # Cell 1: Configuration & Bronze Table Registry
 
-# Databricks notebook source
 from pyspark import pipelines as dp
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -38,7 +36,6 @@ def bronze_ref(key: str) -> str:
 
 # Cell 2: Versioned Explicit JSON Schemas & Schema Registry (M-126)
 
-# COMMAND ----------
 # ==============================================================================
 # 1. VERSIONED EXPLICIT JSON SCHEMAS + schema_of_json DERIVATION (M-126)
 # ==============================================================================
@@ -121,10 +118,16 @@ def silver_json_schema_registry():
 
 # Cell 3: Reusable Streaming, JSON & Quarantine Builders (M-28, M-29, A-32, A-40, M-127)
 
-# COMMAND ----------
 # ==============================================================================
 # 2. REUSABLE STREAMING, JSON PARSING & QUARANTINE BUILDERS
 # ==============================================================================
+JSON_CORRUPT_OPTS = {"mode": "PERMISSIVE", "columnNameOfCorruptRecord": "_corrupt_record"}
+JSON_SYNTAX_PROBE_SCHEMA = StructType([
+    StructField("__syntax_probe", StringType(), True),
+    StructField("_corrupt_record", StringType(), True),
+])
+
+
 def detect_col(df: DataFrame, candidates: tuple, fallback: str) -> str:
     """Finds the first matching column name present in the Bronze DataFrame."""
     for name in candidates:
@@ -140,7 +143,8 @@ def parse_kafka_json_stream(
 ) -> DataFrame:
     """
     Reads a Kafka Bronze stream, extracts lightweight diagnostic fields via get_json_object (M-127),
-    parses the full JSON payload via from_json (M-127), and separates event_timestamp vs processing_time (M-29).
+    parses the full JSON payload via from_json (M-127), distinguishes malformed JSON syntax from
+    schema type mismatches via _corrupt_record, and separates event_timestamp vs processing_time (M-29).
     Uses ANSI-safe try_to_timestamp so invalid timestamps route to quarantine instead of failing the stream.
     """
     df = spark.readStream.table(bronze_ref(bronze_key))
@@ -149,14 +153,22 @@ def parse_kafka_json_stream(
 
     raw_str = F.col(raw_col).cast("string")
     processing_ts = F.col(ingest_col) if ingest_col in df.columns else F.current_timestamp()
+    schema_with_corrupt = StructType(
+        list(schema.fields) + [StructField("_corrupt_record", StringType(), True)]
+    )
 
     for col_name, json_path in diag_paths.items():
         df = df.withColumn(col_name, F.get_json_object(raw_str, json_path))
 
+    syntax_corrupt = F.from_json(raw_str, JSON_SYNTAX_PROBE_SCHEMA, JSON_CORRUPT_OPTS).getField("_corrupt_record")
+    schema_corrupt = F.from_json(raw_str, schema_with_corrupt, JSON_CORRUPT_OPTS).getField("_corrupt_record")
+
     return (
-        df.withColumn("parsed", F.from_json(raw_str, schema))
+        df.withColumn("_is_malformed_json", raw_str.isNull() | (F.trim(raw_str) == "") | syntax_corrupt.isNotNull())
+          .withColumn("_is_type_mismatch", (~F.col("_is_malformed_json")) & schema_corrupt.isNotNull())
+          .withColumn("parsed", F.from_json(raw_str, schema, {"mode": "PERMISSIVE"}))
           .withColumn("dedup_event_id", F.coalesce(F.col("parsed.event_id"), F.col("diag_event_id")))
-          .withColumn("event_timestamp", F.expr("try_to_timestamp(parsed.event_time)"))
+          .withColumn("event_timestamp", F.expr("try_to_timestamp(trim(cast(parsed.event_time AS STRING)))"))
           .withColumn("processing_time", processing_ts)
     )
 
@@ -170,7 +182,7 @@ def deduplicate_watermarked_stream(
 ) -> DataFrame:
     """
     Filters valid records, applies event-time watermarking (A-32), and deduplicates event IDs
-    within the watermark window (M-28) so retries never double-count business metrics.
+    within the watermark window (M-28) so retries do not double-count business metrics.
     """
     return (
         spark.readStream.table(staged_view)
@@ -201,7 +213,6 @@ def build_quarantine_stream(
 
 # Cell 4: Online Orders — Staging & Validation View (All Seeded Order Garbage Modes)
 
-# COMMAND ----------
 # ==============================================================================
 # 3. ONLINE ORDERS STAGING VIEW (get_json_object, from_json, flatten, validation)
 # Catches: truncated_json, non_json_text, null_primary_keys, type_mismatch,
@@ -275,7 +286,9 @@ def v_online_orders_parsed():
         .withColumn(
             "is_valid_order",
             F.coalesce(
-                F.col("parsed").isNotNull()
+                (~F.col("_is_malformed_json"))
+                & (~F.col("_is_type_mismatch"))
+                & F.col("parsed").isNotNull()
                 & F.col("parsed.event_id").isNotNull()
                 & F.col("parsed.order_id").isNotNull()
                 & F.col("event_timestamp").isNotNull()
@@ -291,8 +304,8 @@ def v_online_orders_parsed():
         )
         .withColumn(
             "quarantine_reason",
-            F.when(F.col("parsed").isNull() & F.col("diag_event_id").isNotNull(), F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"))
-             .when(F.col("parsed").isNull(), F.lit("MALFORMED_JSON_SYNTAX"))
+            F.when(F.col("_is_malformed_json"), F.lit("MALFORMED_JSON_SYNTAX"))
+             .when(F.col("_is_type_mismatch"), F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"))
              .when(
                  F.col("parsed.event_id").isNull() | F.col("parsed.order_id").isNull(),
                  F.lit("MISSING_EVENT_OR_ORDER_ID"),
@@ -317,7 +330,6 @@ def v_online_orders_parsed():
 
 # Cell 5: Online Orders — Silver Headers, Lines & Quarantine Tables (M-128, M-131)
 
-# COMMAND ----------
 # ==============================================================================
 # 4. SILVER ONLINE ORDERS (HEADERS, LINES & QUARANTINE)
 # ==============================================================================
@@ -412,14 +424,21 @@ def silver_quarantine_streaming_orders():
         staged_view="v_online_orders_parsed",
         bronze_key="online_orders",
         valid_flag_col="is_valid_order",
-        drop_cols=["dedup_event_id", "valid_items", "flattened_promo_codes", "pre_explode_gross_amount", "pre_explode_total_qty"],
+        drop_cols=[
+            "dedup_event_id",
+            "valid_items",
+            "flattened_promo_codes",
+            "pre_explode_gross_amount",
+            "pre_explode_total_qty",
+            "_is_malformed_json",
+            "_is_type_mismatch",
+        ],
     )
 
 # COMMAND ----------
 
 # Cell 6: Inventory Events — Staging, Silver & Quarantine Tables (All Seeded Inventory Garbage Modes)
 
-# COMMAND ----------
 # ==============================================================================
 # 5. SILVER INVENTORY / RESTOCK STREAMING EVENTS (M-28, M-29, M-30, M-31, A-32)
 # Catches: truncated_json, non_json_text, null_keys, type_mismatch, invalid_event_type
@@ -449,7 +468,9 @@ def v_inventory_events_parsed():
         df.withColumn(
             "is_valid_inventory",
             F.coalesce(
-                F.col("parsed").isNotNull()
+                (~F.col("_is_malformed_json"))
+                & (~F.col("_is_type_mismatch"))
+                & F.col("parsed").isNotNull()
                 & valid_keys_cond
                 & F.col("event_timestamp").isNotNull()
                 & valid_ids_pos_cond
@@ -461,8 +482,8 @@ def v_inventory_events_parsed():
         )
         .withColumn(
             "quarantine_reason",
-            F.when(F.col("parsed").isNull() & F.col("diag_event_id").isNotNull(), F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"))
-             .when(F.col("parsed").isNull(), F.lit("MALFORMED_JSON_SYNTAX"))
+            F.when(F.col("_is_malformed_json"), F.lit("MALFORMED_JSON_SYNTAX"))
+             .when(F.col("_is_type_mismatch"), F.lit("TYPE_MISMATCH_IN_JSON_PAYLOAD"))
              .when(~valid_keys_cond, F.lit("MISSING_REQUIRED_INVENTORY_KEY"))
              .when(F.col("event_timestamp").isNull(), F.lit("INVALID_OR_NULL_EVENT_TIME"))
              .when(~valid_ids_pos_cond, F.lit("INVALID_NEGATIVE_STORE_OR_PRODUCT_ID"))
@@ -516,16 +537,13 @@ def silver_quarantine_inventory_events():
         staged_view="v_inventory_events_parsed",
         bronze_key="inventory_events",
         valid_flag_col="is_valid_inventory",
-        drop_cols=["dedup_event_id"],
+        drop_cols=["dedup_event_id", "_is_malformed_json", "_is_type_mismatch"],
     )
-
-# COMMAND ----------
 
 # COMMAND ----------
 
 # Cell 7: Declarative Streaming Health Materialized View (A-33)
 
-# COMMAND ----------
 # ==============================================================================
 # 6. STREAMING HEALTH METRICS MATERIALIZED VIEW (A-33)
 # Exposes throughput, avg/p95 latency, freshness lag, recent event time & quarantine %

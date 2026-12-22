@@ -1,46 +1,62 @@
 # Databricks notebook source
+# ==============================================================================
+# Cell 1: Install confluent-kafka (Run once per cluster / isolate from state)
+# ==============================================================================
 # MAGIC %pip install confluent-kafka
 
 # COMMAND ----------
 
+# ==============================================================================
+# Cell 2: Widgets, Landing Paths, Key Vault Secrets & Reference Keys
+# ==============================================================================
 from collections import deque
 import json
 import random
-import time
 import threading
+import time
 import traceback
 import uuid
 from datetime import datetime, timedelta, timezone
 from confluent_kafka import Producer
 from pyspark.sql import functions as F
 
-# 1. Environment & storage widgets
+# 1. Environment, storage & run-mode widgets
 dbutils.widgets.dropdown("env", "dev", ["dev", "test", "prod"], "Environment")
-dbutils.widgets.text("storage_account", "adlscap", "ADLS Storage Account")
+dbutils.widgets.text("storage_account", "adlscap1", "ADLS Storage Account")
 dbutils.widgets.text("container", "capstone", "ADLS Container")
 dbutils.widgets.text("secret_scope", "maven_cap", "Key Vault Secret Scope")
+dbutils.widgets.dropdown("run_mode", "incremental_fresh", ["incremental_fresh", "initial_seed"], "Producer Mode")
+dbutils.widgets.text("max_run_seconds", "300", "Auto-Stop Seconds (0 or blank = unlimited)")
+dbutils.widgets.text("max_total_events", "", "Optional Max Events (blank = unlimited)")
 
-ENV             = dbutils.widgets.get("env").strip().lower()
-STORAGE_ACCOUNT = dbutils.widgets.get("storage_account").strip()
-CONTAINER       = dbutils.widgets.get("container").strip()
-SECRET_SCOPE    = dbutils.widgets.get("secret_scope").strip()
-CATALOG_NAME    = f"maven_{ENV}"
+ENV              = dbutils.widgets.get("env").strip().lower()
+STORAGE_ACCOUNT  = dbutils.widgets.get("storage_account").strip()
+CONTAINER        = dbutils.widgets.get("container").strip()
+SECRET_SCOPE     = dbutils.widgets.get("secret_scope").strip()
+RUN_MODE         = dbutils.widgets.get("run_mode").strip().lower()
+MAX_RUN_RAW      = dbutils.widgets.get("max_run_seconds").strip()
+MAX_EVENTS_RAW   = dbutils.widgets.get("max_total_events").strip()
 
-# Updated ADLS landing paths matching capstone/{env}/landing/{raw,synthetic,mongodb}
+assert ENV in {"dev", "test", "prod"}, f"Invalid env '{ENV}'. Must be dev, test, or prod."
+assert RUN_MODE in {"incremental_fresh", "initial_seed"}, f"Invalid run_mode '{RUN_MODE}'."
+
+MAX_RUN_SECONDS  = None if MAX_RUN_RAW in {"", "0", "none", "null"} else int(MAX_RUN_RAW)
+MAX_TOTAL_EVENTS = None if MAX_EVENTS_RAW in {"", "0", "none", "null"} else int(MAX_EVENTS_RAW)
+CATALOG_NAME     = f"maven_{ENV}"
+
+# Landing paths matching capstone/{env}/landing/{raw,synthetic,mongodb}
 ABFSS_LANDING           = f"abfss://{CONTAINER}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{ENV}/landing"
 ABFSS_LANDING_RAW       = f"{ABFSS_LANDING}/raw"
 ABFSS_LANDING_SYNTHETIC = f"{ABFSS_LANDING}/synthetic"
 ABFSS_LANDING_MONGODB   = f"{ABFSS_LANDING}/mongodb"
 
-# 2. Fetch Kafka credentials from secret scope
+# 2. Fetch Confluent Kafka credentials from Azure Key Vault-backed secret scope
 KAFKA_BOOTSTRAP  = dbutils.secrets.get(scope=SECRET_SCOPE, key="bootstrap-servers-kafka")
 KAFKA_API_KEY    = dbutils.secrets.get(scope=SECRET_SCOPE, key="api-key-kafka")
 KAFKA_API_SECRET = dbutils.secrets.get(scope=SECRET_SCOPE, key="api-secret-kafka")
 
 COUNTRY_CURRENCY = {"USA": "USD", "Canada": "CAD", "Mexico": "MXN"}
 PAYMENT_METHODS  = ["CREDIT_CARD", "DEBIT_CARD", "APPLE_PAY", "PAYPAL", "UPI"]
-
-# COMMAND ----------
 
 # 3. Load reference keys from ADLS (raw + synthetic) & Bronze / landed MongoDB
 stores = [
@@ -54,6 +70,7 @@ stores = [
              .select("store_id", "region_id", "store_country")
              .dropna().collect()
 ]
+store_by_id = {s["store_id"]: s for s in stores}
 
 promos = [
     {"promo_code": str(r["promo_code"]), "region": str(r["applicable_region"])}
@@ -64,7 +81,6 @@ promos = [
              .dropna().collect()
 ]
 
-# Read from UC Bronze tables if they exist; otherwise recursively read batch_* folders in ADLS
 if spark.catalog.tableExists(f"{CATALOG_NAME}.bronze.brz_mongo_products"):
     prod_df = spark.table(f"{CATALOG_NAME}.bronze.brz_mongo_products")
 else:
@@ -103,16 +119,20 @@ assert len(stores) > 0 and len(products) > 0 and len(customer_ids) > 0, (
 )
 print(
     f"Loaded -> Stores: {len(stores)}, Products: {len(products)}, "
-    f"Customers: {len(customer_ids)}, Promos: {len(promos)}"
+    f"Customers: {len(customer_ids)}, Promos: {len(promos)} | Mode={RUN_MODE}"
 )
 
-# 4. Streaming controls & Kafka producer (zero client-side batching)
+# COMMAND ----------
+
+# ==============================================================================
+# Cell 3: Producer Config, Payload Builders & Quarantine/Edge-Case Generators
+# ==============================================================================
 MIN_DELAY_SEC      = 0.1
 MAX_DELAY_SEC      = 0.5
 ORDER_EVENT_PROB   = 0.65
 GARBAGE_EVENT_PROB = 0.10  # M-30: Malformed/invalid payloads for Silver quarantine
 DUPLICATE_PROB     = 0.05  # M-28: Re-emit exact duplicate event_id + event_time
-LATE_EVENT_PROB    = 0.05  # A-32: Backdated timestamps (5 min in-window vs 15 min out-of-window)
+LATE_EVENT_PROB    = 0.05  # A-32: 5m (in-window) or 15m (outside 10m watermark)
 
 delivery_errors        = []
 recent_valid_orders    = deque(maxlen=50)
@@ -149,9 +169,7 @@ stream_stats = {
     "thread_error": None,
 }
 
-# COMMAND ----------
 
-# 5. Payload builders (valid + Silver quarantine garbage)
 def build_promo_groups(region: str, allow_null: bool = False, idx: int = 1):
     if allow_null and idx % 10 == 0:
         return None
@@ -336,9 +354,59 @@ def safe_produce(topic: str, key: str, value: str):
         except BufferError:
             stream_producer.poll(0.5)
 
+
+def seed_amendment_synced_orders(limit: int = 50):
+    """Optional one-time seed in initial_seed mode to emit orders matching order_amendments."""
+    try:
+        amendments = (
+            spark.read.option("recursiveFileLookup", "true")
+            .json(f"{ABFSS_LANDING_SYNTHETIC}/json/order_amendments/")
+            .filter(
+                F.col("amendment_id").isNotNull()
+                & F.col("order_id").isNotNull()
+                & F.col("customer_id").isNotNull()
+                & F.col("store_id").isNotNull()
+                & F.col("event_timestamp").isNotNull()
+            )
+            .select("order_id", "customer_id", "store_id", "event_timestamp")
+            .limit(limit)
+            .collect()
+        )
+    except Exception as exc:
+        print(f"[Info] Skipping amendment-synced seed ({type(exc).__name__}: {exc})")
+        return
+
+    seeded = 0
+    for idx, amd in enumerate(amendments, start=1):
+        try:
+            amd_dt = datetime.fromisoformat(str(amd["event_timestamp"]).replace("Z", "+00:00"))
+        except Exception:
+            amd_dt = datetime.now(timezone.utc)
+        order_dt = (amd_dt - timedelta(minutes=10)).isoformat()
+        store = store_by_id.get(int(amd["store_id"]), random.choice(stores))
+        payload = build_order_payload(
+            order_id=str(amd["order_id"]),
+            customer_id=int(amd["customer_id"]),
+            store=store,
+            event_ts_iso=order_dt,
+            idx=idx,
+            items_mode="normal",
+            allow_null_promos=False,
+        )
+        serialized = json.dumps(payload)
+        safe_produce("online_orders", payload["order_id"], serialized)
+        if payload["items"]:
+            recent_valid_orders.append((payload["order_id"], serialized))
+        seeded += 1
+
+    stream_producer.flush(timeout=15)
+    print(f"Seeded {seeded} amendment-synced orders to online_orders.")
+
 # COMMAND ----------
 
-# 6. Continuous background stream worker
+# ==============================================================================
+# Cell 4: Start Non-Blocking Background Kafka Producer Thread
+# ==============================================================================
 def continuous_event_stream():
     delivery_errors.clear()
     recent_valid_orders.clear()
@@ -348,27 +416,29 @@ def continuous_event_stream():
     order_idx = 0
 
     try:
+        if RUN_MODE == "initial_seed":
+            seed_amendment_synced_orders(limit=50)
+
         while not stop_event.is_set():
             now_utc = datetime.now(timezone.utc)
             now_iso = now_utc.isoformat()
-            r_type = random.random()
+            is_order = random.random() < ORDER_EVENT_PROB
+            bucket = random.random()
 
-            if random.random() < ORDER_EVENT_PROB:
-                if r_type < GARBAGE_EVENT_PROB:
+            if is_order:
+                if bucket < GARBAGE_EVENT_PROB:
                     key, raw_val = build_garbage_order(now_iso)
                     safe_produce("online_orders", key, raw_val)
                     stream_stats["orders_garbage"] += 1
-                elif r_type < (GARBAGE_EVENT_PROB + DUPLICATE_PROB) and recent_valid_orders:
-                    # M-28: Re-emit an exact duplicate payload (same event_id & event_time)
+                elif bucket < (GARBAGE_EVENT_PROB + DUPLICATE_PROB) and recent_valid_orders:
                     dup_key, dup_val = random.choice(recent_valid_orders)
                     safe_produce("online_orders", dup_key, dup_val)
                     stream_stats["orders_duplicate"] += 1
                 else:
                     order_idx += 1
                     store = random.choice(stores)
-                    is_late = r_type < (GARBAGE_EVENT_PROB + DUPLICATE_PROB + LATE_EVENT_PROB)
+                    is_late = bucket < (GARBAGE_EVENT_PROB + DUPLICATE_PROB + LATE_EVENT_PROB)
                     if is_late:
-                        # A-32: Half 5 min late (accepted), half 15 min late (dropped by 10m watermark)
                         late_mins = random.choice([5, 15])
                         event_ts_iso = (now_utc - timedelta(minutes=late_mins)).isoformat()
                     else:
@@ -393,19 +463,18 @@ def continuous_event_stream():
                         if payload["items"]:
                             recent_valid_orders.append((payload["order_id"], serialized))
             else:
-                if r_type < GARBAGE_EVENT_PROB:
+                if bucket < GARBAGE_EVENT_PROB:
                     key, raw_val = build_garbage_inventory(now_iso)
                     safe_produce("inventory_events", key, raw_val)
                     stream_stats["inventory_garbage"] += 1
-                elif r_type < (GARBAGE_EVENT_PROB + DUPLICATE_PROB) and recent_valid_inventory:
-                    # M-28: Re-emit an exact duplicate inventory event
+                elif bucket < (GARBAGE_EVENT_PROB + DUPLICATE_PROB) and recent_valid_inventory:
                     dup_key, dup_val = random.choice(recent_valid_inventory)
                     safe_produce("inventory_events", dup_key, dup_val)
                     stream_stats["inventory_duplicate"] += 1
                 else:
                     store = random.choice(stores)
                     prod = random.choice(products)
-                    is_late = r_type < (GARBAGE_EVENT_PROB + DUPLICATE_PROB + LATE_EVENT_PROB)
+                    is_late = bucket < (GARBAGE_EVENT_PROB + DUPLICATE_PROB + LATE_EVENT_PROB)
                     if is_late:
                         late_mins = random.choice([5, 15])
                         event_ts_iso = (now_utc - timedelta(minutes=late_mins)).isoformat()
@@ -433,7 +502,6 @@ def continuous_event_stream():
         print(f"Stream stopped. Undelivered: {undelivered} | Delivery errors: {len(delivery_errors)}")
 
 
-# Stop any previously running thread cleanly before starting
 if "kafka_thread" in globals() and kafka_thread.is_alive():
     stop_event.set()
     kafka_thread.join(timeout=10)
@@ -454,19 +522,18 @@ stream_stats.update({
 kafka_thread = threading.Thread(target=continuous_event_stream, daemon=True)
 kafka_thread.start()
 print(
-    f"Continuous Kafka stream started "
-    f"(garbage={int(GARBAGE_EVENT_PROB * 100)}%, "
+    f"Continuous Kafka producer started (mode={RUN_MODE}, "
+    f"garbage={int(GARBAGE_EVENT_PROB * 100)}%, "
     f"duplicate={int(DUPLICATE_PROB * 100)}%, "
     f"late={int(LATE_EVENT_PROB * 100)}%)."
 )
 
 # COMMAND ----------
 
-# 7. Live stream monitor & auto-stop timer
-MAX_RUN_SECONDS  = 300   # Auto-stop after 5 minutes (set to None for unlimited)
-MAX_TOTAL_EVENTS = None  # Optional cap across all events (set to None for unlimited)
-POLL_INTERVAL    = 5     # Seconds between status updates
-
+# ==============================================================================
+# Cell 5: Live Stream Monitor & Auto-Stop Timer (Run individually)
+# ==============================================================================
+POLL_INTERVAL = 5
 start_ts = time.time()
 
 try:
@@ -523,7 +590,9 @@ finally:
 
 # COMMAND ----------
 
-# 8. Manual emergency stop / status check cell
+# ==============================================================================
+# Cell 6: Manual Stop / Status Check (Run individually)
+# ==============================================================================
 if "stop_event" in globals() and "kafka_thread" in globals():
     if kafka_thread.is_alive():
         print("Stopping continuous Kafka stream...")
@@ -536,7 +605,7 @@ if "stop_event" in globals() and "kafka_thread" in globals():
         print("=== Background Thread Error ===\n" + stream_stats["thread_error"])
 
     print(
-        f"=== Stream Shutdown Complete ===\n"
+        f"=== Stream Status / Shutdown ===\n"
         f"Thread still alive : {kafka_thread.is_alive()}\n"
         f"online_orders      -> valid: {stream_stats['orders_valid']}, dup: {stream_stats['orders_duplicate']}, "
         f"late: {stream_stats['orders_late']}, garbage: {stream_stats['orders_garbage']}\n"
@@ -546,6 +615,3 @@ if "stop_event" in globals() and "kafka_thread" in globals():
     )
 else:
     print("No active stream found in this notebook session.")
-
-# COMMAND ----------
-
