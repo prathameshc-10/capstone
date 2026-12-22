@@ -42,10 +42,6 @@ def gold_ref(table_name: str) -> str:
 
 # COMMAND ----------
 
-
-
-# COMMAND ----------
-
 # Cell 2: Standardized Business Measure Formulas & Reusable Helpers (M-57)
 
 # ==============================================================================
@@ -157,10 +153,6 @@ def summarize_quarantine_tables(table_keys: list) -> DataFrame:
 
 # COMMAND ----------
 
-
-
-# COMMAND ----------
-
 # Cell 3: Conformed Dimensions — Master & Reference (M-54, M-55)
 
 @dp.materialized_view(
@@ -253,11 +245,7 @@ def dim_promotion():
 
 # COMMAND ----------
 
-
-
-# COMMAND ----------
-
-# Cell 4: Conformed Dimensions — Product (SCD1) & Customer (SCD2) (M-48, M-54, M-55)
+# Cell 4: Conformed Dimensions — Product (SCD1) & Customer (SCD2)
 
 @dp.materialized_view(
     name=gold_ref("dim_product"),
@@ -365,11 +353,7 @@ def dim_customer():
 
 # COMMAND ----------
 
-
-
-# COMMAND ----------
-
-# Cell 5: Enterprise Fact Tables — POS Sales & Returns (M-53, M-55, M-57)
+# Cell 5: Enterprise Fact Tables 
 
 @dp.materialized_view(
     name=gold_ref("fact_sales"),
@@ -468,15 +452,14 @@ def fact_returns():
             F.col("r.product_id"),
             F.col("r.store_id"),
             F.col("s.region_id"),
+            # handling missing sales region
             F.coalesce(F.col("s.sales_region"), F.lit("UNKNOWN")).alias("sales_region"),
+            #cal return quantity and value
             F.col("r.quantity").alias("return_quantity"),
+            # stores the quantity of returned product
             kpi_gross_sales(F.col("r.quantity"), F.col("p.product_retail_price")).alias("return_value"),
         )
     )
-
-# COMMAND ----------
-
-
 
 # COMMAND ----------
 
@@ -640,10 +623,6 @@ def fact_order_amendment_items():
             F.round(line_adj, 2).alias("line_adjustment_amount"),
         )
     )
-
-# COMMAND ----------
-
-
 
 # COMMAND ----------
 
