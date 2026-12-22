@@ -145,9 +145,10 @@ def register_autoloader_table(
     file_format: str,
     source_system: str,
     comment: str,
-    schema_hints: str = None,
+    schema_hints: str | None = None,
 ):
     source_path = f"{LANDING_BASE}/{rel_path}/"
+    schema_location = f"{LANDING_BASE}/_meta/schemas/{table_name}"
     normalized_hints = " ".join(schema_hints.split()) if schema_hints else None
     target_name = f"{BRONZE_SCHEMA}.{table_name}" if BRONZE_SCHEMA else table_name
 
@@ -156,6 +157,7 @@ def register_autoloader_table(
             spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", file_format)
+            .option("cloudFiles.schemaLocation", schema_location)
             .option("cloudFiles.inferColumnTypes", "true")
             .option("cloudFiles.schemaEvolutionMode", "addNewColumns")
             .option("cloudFiles.rescuedDataColumn", "_rescued_data")
