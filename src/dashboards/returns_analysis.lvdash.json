@@ -165,7 +165,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     01 / 04\n# Returns at a glance\nTrack the value of returns alongside the share of sold units that came back. Select a year, region or product group to narrow the view."
+                    "## Returns overview\nCompare the value of returns with the percentage of sold units returned during the selected period."
                   ],
                   "fields": []
                 }
@@ -186,7 +186,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -226,7 +226,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -268,7 +268,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -310,7 +310,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -352,7 +352,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -402,20 +402,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -457,26 +457,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -516,20 +516,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -569,20 +569,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -631,7 +631,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Month"
                 },
                 "y": {
                   "fieldName": "Return value",
@@ -640,16 +641,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -689,22 +691,24 @@
                   "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "color": {
                   "fieldName": "family",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -753,7 +757,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Month"
                 },
                 "y": {
                   "fieldName": "Unit return rate",
@@ -762,16 +767,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -820,7 +826,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
                   "fieldName": "region",
@@ -829,7 +836,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Sales region"
                 },
                 "color": {
                   "fieldName": "region",
@@ -838,16 +846,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Sales region"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -859,7 +868,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**How to read the rate**  ·  Returned units divided by sold units in the selected period. Returns are recorded on the return date and may relate to earlier purchases."
+                    "**Metric notes**   ·   The rate divides returned units by units sold. Returns can relate to earlier sales. With no units sold, the rate displays 0%."
                   ],
                   "fields": []
                 }
@@ -868,9 +877,9 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 18,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -890,7 +899,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     02 / 04\n# Which categories drive returns?\nCompare the dollar impact of returns with return rates. A high-volume category can lead in dollars while having a typical rate."
+                    "## Which categories drive returns?\nCompare return value with the unit return rate to distinguish high sales volume from frequent returns."
                   ],
                   "fields": []
                 }
@@ -911,7 +920,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -951,7 +960,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -993,7 +1002,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1035,7 +1044,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1077,7 +1086,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1119,20 +1128,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1174,26 +1183,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1219,7 +1228,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Value per returned unit"
+                "title": "Value per unit returned"
               },
               "data": {
                 "queryName": "main_query"
@@ -1235,26 +1244,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1302,20 +1311,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1364,7 +1373,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
                   "fieldName": "category",
@@ -1373,7 +1383,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Category"
                 },
                 "color": {
                   "fieldName": "category",
@@ -1382,16 +1393,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Category"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1440,7 +1452,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
                 },
                 "y": {
                   "fieldName": "category",
@@ -1449,7 +1462,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Category"
                 },
                 "color": {
                   "fieldName": "category",
@@ -1458,16 +1472,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Category"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1507,22 +1522,24 @@
                   "fieldName": "Units returned",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Units returned"
                 },
                 "color": {
                   "fieldName": "family",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1565,7 +1582,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Product family"
                 },
                 "y": {
                   "fieldName": "Value per returned unit",
@@ -1574,7 +1592,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Value per returned unit"
                 },
                 "color": {
                   "fieldName": "family",
@@ -1583,16 +1602,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1604,7 +1624,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Data coverage**  ·  The source records product and store details without customer return reasons. Category comparisons show where returns occur. They cannot establish why."
+                    "**Metric notes**   ·   The source identifies products and stores. It does not record why a customer returned an item."
                   ],
                   "fields": []
                 }
@@ -1613,9 +1633,9 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 18,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -1635,7 +1655,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     03 / 04\n# Where are returns concentrated?\nSelect a region to compare its stores. Use the unit rate to account for differences in sales volume."
+                    "## Where are returns concentrated?\nChoose a region to compare stores. Check both the value of returns and the share of units returned."
                   ],
                   "fields": []
                 }
@@ -1656,7 +1676,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -1696,7 +1716,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1738,7 +1758,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1780,7 +1800,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1822,7 +1842,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1864,20 +1884,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1917,20 +1937,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1978,20 +1998,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2017,7 +2037,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Value per returned unit"
+                "title": "Value per unit returned"
               },
               "data": {
                 "queryName": "main_query"
@@ -2033,26 +2053,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2101,7 +2121,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
                 },
                 "y": {
                   "fieldName": "region",
@@ -2110,7 +2131,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Sales region"
                 },
                 "color": {
                   "fieldName": "region",
@@ -2119,16 +2141,17 @@
                   },
                   "legend": {
                     "hide": true
-                  }
+                  },
+                  "displayName": "Sales region"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2168,22 +2191,24 @@
                   "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "color": {
                   "fieldName": "store_format",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Store format"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -2232,7 +2257,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
                   "fieldName": "store",
@@ -2241,16 +2267,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Store"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 13
+            "height": 10
           }
         },
         {
@@ -2299,7 +2326,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
                 },
                 "y": {
                   "fieldName": "store",
@@ -2308,16 +2336,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Store"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 13
+            "height": 10
           }
         },
         {
@@ -2329,7 +2358,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Store comparison**  ·  Return lines count individual records. One line can include several units. A rate is blank when a selection has no units sold."
+                    "**Metric notes**   ·   One return line can include several units. With no units sold, the rate displays 0%. Check sales volume before comparing stores."
                   ],
                   "fields": []
                 }
@@ -2338,9 +2367,9 @@
           },
           "position": {
             "x": 0,
-            "y": 30,
+            "y": 22,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -2360,7 +2389,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   RETURNS ANALYSIS     •     04 / 04\n# How many products account for 80%?\nAll visible regions and dates combined. Products are ranked by recorded return value. The curve adds one product at a time, starting with the largest."
+                    "## Which products account for 80% of return value?\nRankings cover all available dates and visible regions. Earlier page filters do not apply."
                   ],
                   "fields": []
                 }
@@ -2381,7 +2410,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -2421,20 +2450,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E5E0FF",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#E5E0FF",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2474,20 +2503,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#CCF4E9",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#CCF4E9",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2535,20 +2564,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFE0D7",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FFE0D7",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2574,7 +2603,7 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Highest product value"
+                "title": "Top product returns ($)"
               },
               "data": {
                 "queryName": "main_query"
@@ -2590,26 +2619,26 @@
                       "places": 2
                     }
                   },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FFEBC0",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#FFEBC0",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2658,7 +2687,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Product rank"
                 },
                 "y": {
                   "fieldName": "Cumulative share",
@@ -2667,16 +2697,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Cumulative share"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 7,
+            "y": 4,
             "width": 6,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -2725,7 +2756,8 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
                   "fieldName": "label",
@@ -2734,16 +2766,17 @@
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Product"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 7,
+            "y": 4,
             "width": 6,
-            "height": 10
+            "height": 8
           }
         },
         {
@@ -2755,7 +2788,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Reading the ranking**  ·  The 80% count includes the product that first takes cumulative value to the threshold. Product IDs keep similarly named items separate."
+                    "**Metric notes**   ·   The count includes the product that takes cumulative value to 80% or higher. Product IDs separate items with similar names."
                   ],
                   "fields": []
                 }
@@ -2764,9 +2797,9 @@
           },
           "position": {
             "x": 0,
-            "y": 29,
+            "y": 22,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -2867,9 +2900,9 @@
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 12,
-            "height": 12
+            "height": 10
           }
         }
       ],
@@ -2880,38 +2913,38 @@
   "uiSettings": {
     "theme": {
       "canvasBackgroundColor": {
-        "light": "#F2F3FA",
-        "dark": "#0B1220"
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
       },
       "widgetBackgroundColor": {
         "light": "#FFFFFF",
-        "dark": "#131F32"
+        "dark": "#132139"
       },
       "widgetBorderColor": {
-        "light": "#DCE5F2",
-        "dark": "#263750"
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
       },
       "selectionColor": {
-        "light": "#5346C9",
-        "dark": "#8EA7FF"
+        "light": "#6650C5",
+        "dark": "#82C5FF"
       },
       "visualizationColors": [
-        "#5848CE",
-        "#00A591",
-        "#FF765C",
-        "#EDAC30",
-        "#3684DC",
-        "#CE5099",
-        "#415284",
-        "#88C851",
-        "#A781E1",
-        "#FF9555"
+        "#6650C5",
+        "#02887F",
+        "#DB7542",
+        "#C24668",
+        "#408CC0",
+        "#AD8525",
+        "#8D67B6",
+        "#489865",
+        "#556A91",
+        "#B9578D"
       ],
       "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
-      "widgetPadding": 14,
+      "widgetPadding": 12,
       "widgetMargin": 10,
-      "widgetCornerRadius": 16,
-      "widgetShadow": 5,
+      "widgetCornerRadius": 12,
+      "widgetShadow": 2,
       "fontSettings": {
         "base": {
           "fontFamily": "Inter"

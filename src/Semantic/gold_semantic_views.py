@@ -1,5 +1,4 @@
 # Databricks notebook source
-# Databricks notebook source
 # Cell 1: Parameters & Semantic Schema Creation (A-58)
 
 dbutils.widgets.text("env", "dev", "Environment (dev/test/prod)")
@@ -21,7 +20,6 @@ COMMENT 'A-58 Business-Friendly Semantic Layer: Plain-English Unity Catalog view
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 2: Sales & Profitability Views (sales_transactions, regional_revenue_summary, category_profit_summary)
 
 spark.sql(f"""
@@ -117,7 +115,6 @@ FROM {GOLD}.gold_profit_by_category
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 3: Returns & Order Amendments Views
 
 spark.sql(f"""
@@ -217,7 +214,6 @@ FROM {GOLD}.gold_amendments_summary
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 4: Current Customer Profiles, Customer LTV & Promotions Views
 
 spark.sql(f"""
@@ -299,7 +295,6 @@ FROM {GOLD}.dim_promotion
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 5: Real-Time Online Orders & Store Inventory Views
 
 spark.sql(f"""
@@ -402,7 +397,6 @@ LEFT JOIN {GOLD}.dim_store   s ON inv.store_id   = s.store_id
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 6: Grant Business Persona Access & Verify Zero Fan-Out
 
 # Reapply the approved DEV view grants after refreshing the views.

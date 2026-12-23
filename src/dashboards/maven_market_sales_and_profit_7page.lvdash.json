@@ -1,0 +1,4855 @@
+{
+  "datasets": [
+    {
+      "name": "ds_sales_star_core",
+      "displayName": "Sales Star Core (Fact + Dimensions)",
+      "query": "SELECT   f.sales_key,   f.transaction_date,   DATE_TRUNC('MONTH', f.transaction_date) AS month_start,   d.year,   CONCAT('Q', CAST(d.quarter AS STRING)) AS quarter,   d.month,   d.month_name,   d.day_of_week,   CASE WHEN d.is_weekend THEN 'Weekend' ELSE 'Weekday' END AS day_type,   f.sales_region,   s.sales_district,   s.store_id,   s.store_name,   s.store_type,   s.store_city,   s.store_state,   s.store_country,   s.total_sqft,   CASE     WHEN s.total_sqft < 22000 THEN '1. Compact (<22k SqFt)'     WHEN s.total_sqft < 30000 THEN '2. Standard (22k-30k SqFt)'     ELSE '3. Superstore (30k+ SqFt)'   END AS sqft_tier,   s.grocery_sqft,   s.first_opened_date,   s.last_remodel_date,   p.product_id,   p.product_sku,   p.product_name,   p.product_brand,   COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,   CASE     WHEN UPPER(p.product_name) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'     WHEN UPPER(p.product_name) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'     ELSE 'Food'   END AS product_family,   f.quantity,   f.unit_retail_price,   f.unit_cost,   f.gross_sales,   f.discount_amount,   f.net_sales,   f.total_cost,   f.profit,   f.profit_margin_pct FROM maven_dev.gold.fact_sales f LEFT JOIN maven_dev.gold.dim_calendar d ON f.date_key = d.date_key LEFT JOIN maven_dev.gold.dim_store s ON f.store_id = s.store_id LEFT JOIN maven_dev.gold.dim_product p ON f.product_id = p.product_id WHERE f.net_sales >= :p_min_net_sales",
+      "parameters": [
+        {
+          "displayName": "Min Line Net Sales ($)",
+          "keyword": "p_min_net_sales",
+          "dataType": "INTEGER",
+          "defaultSelection": {
+            "values": {
+              "dataType": "INTEGER",
+              "values": [
+                {
+                  "value": "0"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_growth_and_returns_monthly",
+      "displayName": "Monthly Growth & Returns Drag",
+      "query": "WITH monthly_sales AS (   SELECT     DATE_TRUNC('MONTH', f.transaction_date) AS month_start,     f.sales_region,     s.store_country,     s.store_type,     COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,     CASE       WHEN UPPER(p.product_name) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'       WHEN UPPER(p.product_name) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'       ELSE 'Food'     END AS product_family,     SUM(f.gross_sales) AS gross_sales,     SUM(f.net_sales) AS net_sales,     SUM(f.total_cost) AS total_cost,     SUM(f.profit) AS profit,     SUM(f.quantity) AS units_sold   FROM maven_dev.gold.fact_sales f   LEFT JOIN maven_dev.gold.dim_store s ON f.store_id = s.store_id   LEFT JOIN maven_dev.gold.dim_product p ON f.product_id = p.product_id   GROUP BY 1, 2, 3, 4, 5, 6 ), monthly_returns AS (   SELECT     DATE_TRUNC('MONTH', r.return_date) AS month_start,     r.sales_region,     s.store_country,     s.store_type,     COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,     CASE       WHEN UPPER(p.product_name) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'       WHEN UPPER(p.product_name) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'       ELSE 'Food'     END AS product_family,     SUM(r.return_value) AS return_value,     SUM(r.return_quantity) AS return_quantity   FROM maven_dev.gold.fact_returns r   LEFT JOIN maven_dev.gold.dim_store s ON r.store_id = s.store_id   LEFT JOIN maven_dev.gold.dim_product p ON r.product_id = p.product_id   GROUP BY 1, 2, 3, 4, 5, 6 ), joined_m AS (   SELECT     COALESCE(s.month_start, rt.month_start) AS month_start,     COALESCE(s.sales_region, rt.sales_region) AS sales_region,     COALESCE(s.store_country, rt.store_country) AS store_country,     COALESCE(s.store_type, rt.store_type) AS store_type,     COALESCE(s.product_category, rt.product_category) AS product_category,     COALESCE(s.product_family, rt.product_family) AS product_family,     COALESCE(s.gross_sales, 0.0) AS gross_sales,     COALESCE(s.net_sales, 0.0) AS net_sales,     COALESCE(s.total_cost, 0.0) AS total_cost,     COALESCE(s.profit, 0.0) AS profit,     COALESCE(s.units_sold, 0) AS units_sold,     COALESCE(rt.return_value, 0.0) AS return_value,     COALESCE(rt.return_quantity, 0.0) AS return_quantity   FROM monthly_sales s   FULL OUTER JOIN monthly_returns rt     ON s.month_start = rt.month_start    AND s.sales_region = rt.sales_region    AND s.store_country = rt.store_country    AND s.store_type = rt.store_type    AND s.product_category = rt.product_category    AND s.product_family = rt.product_family ), region_month_rollup AS (   SELECT     month_start,     YEAR(month_start) AS year,     CONCAT('Q', CAST(QUARTER(month_start) AS STRING)) AS quarter,     sales_region,     store_country,     store_type,     product_category,     product_family,     gross_sales,     net_sales,     total_cost,     profit,     units_sold,     return_value,     return_quantity,     ROUND(net_sales - return_value, 2) AS realized_net_sales   FROM joined_m ) SELECT   *,   LAG(net_sales, 1) OVER (     PARTITION BY sales_region, store_country, store_type, product_category, product_family     ORDER BY month_start   ) AS prev_month_net_sales,   LAG(net_sales, 12) OVER (     PARTITION BY sales_region, store_country, store_type, product_category, product_family     ORDER BY month_start   ) AS prev_year_net_sales,   LAG(profit, 12) OVER (     PARTITION BY sales_region, store_country, store_type, product_category, product_family     ORDER BY month_start   ) AS prev_year_profit,   SUM(net_sales) OVER (     PARTITION BY sales_region, year     ORDER BY month_start     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW   ) AS region_ytd_net_sales,   SUM(profit) OVER (     PARTITION BY sales_region, year     ORDER BY month_start     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW   ) AS region_ytd_profit FROM region_month_rollup"
+    },
+    {
+      "name": "ds_omnichannel_mix",
+      "displayName": "POS Batch vs Online Streaming Mix",
+      "query": "SELECT   f.sales_region,   'POS In-Store (Batch)' AS channel,   CAST(f.transaction_date AS DATE) AS transaction_date,   DATE_TRUNC('MONTH', f.transaction_date) AS month_start,   YEAR(f.transaction_date) AS year,   CONCAT('Q', CAST(QUARTER(f.transaction_date) AS STRING)) AS quarter,   SUM(f.gross_sales) AS gross_revenue,   SUM(f.quantity) AS total_units,   COUNT(DISTINCT f.sales_key) AS order_or_txn_count FROM maven_dev.gold.fact_sales f GROUP BY 1, 2, 3, 4, 5, 6 UNION ALL SELECT   o.sales_region,   'Online E-Commerce (Streaming)' AS channel,   CAST(o.event_time AS DATE) AS transaction_date,   DATE_TRUNC('MONTH', CAST(o.event_time AS DATE)) AS month_start,   YEAR(o.event_time) AS year,   CONCAT('Q', CAST(QUARTER(o.event_time) AS STRING)) AS quarter,   SUM(o.order_gross_amount) AS gross_revenue,   SUM(o.order_total_qty) AS total_units,   COUNT(DISTINCT o.order_id) AS order_or_txn_count FROM maven_dev.gold.fact_online_orders o GROUP BY 1, 2, 3, 4, 5, 6"
+    },
+    {
+      "name": "ds_transaction_customer_ledger",
+      "displayName": "Transaction Drill-Through & RLS/CLS Audit Ledger",
+      "query": "SELECT   current_user() AS viewer_identity,   f.sales_key,   f.transaction_date,   YEAR(f.transaction_date) AS year,   CONCAT('Q', CAST(QUARTER(f.transaction_date) AS STRING)) AS quarter,   f.sales_region,   s.sales_district,   s.store_country,   s.store_state,   s.store_city,   s.store_name,   s.store_type,   p.product_id,   p.product_name,   p.product_brand,   COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,   CASE     WHEN UPPER(p.product_name) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'     WHEN UPPER(p.product_name) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'     ELSE 'Food'   END AS product_family,   f.quantity,   f.gross_sales,   f.net_sales,   f.unit_cost,   f.total_cost,   f.profit,   f.profit_margin_pct,   COALESCE(c.member_card, 'Unassigned') AS member_card,   c.is_current AS is_current_scd2_version,   c.customer_name,   c.email,   c.phone FROM maven_dev.gold.fact_sales f LEFT JOIN maven_dev.gold.dim_store s ON f.store_id = s.store_id LEFT JOIN maven_dev.gold.dim_product p ON f.product_id = p.product_id LEFT JOIN maven_dev.gold.dim_customer c ON f.customer_sk = c.customer_sk"
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1_exec_command_center",
+      "displayName": "1. Executive Command Center",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p1_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 1. Executive Command Center\n",
+                "Enterprise POS & Streaming Revenue, Gross Profit, Margin %, and Regional Performance (RLS & CLS Enforced)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_param_min_sales",
+            "queries": [
+              {
+                "name": "param_ds_sales_star_core_p_min_net_sales",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "parameters": [
+                    {
+                      "name": "p_min_net_sales",
+                      "keyword": "p_min_net_sales"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "parameterName": "p_min_net_sales",
+                    "queryName": "param_ds_sales_star_core_p_min_net_sales"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Min Line Net Sales ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_gross_sales",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "gross_sales",
+                      "expression": "ROUND(SUM(`gross_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gross_sales",
+                  "displayName": "Gross Sales ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Gross Sales ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_net_sales",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "net_sales",
+                  "displayName": "Net Sales ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Net Sales ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_gross_profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gross_profit",
+                  "displayName": "Gross Profit ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Gross Profit ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_margin_pct",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "margin_pct",
+                  "displayName": "Profit Margin (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Profit Margin (%)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_units_sold",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "units_sold",
+                  "displayName": "Units Sold"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Units Sold"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_avg_basket",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "avg_basket",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(COUNT(DISTINCT `sales_key`), 0), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg_basket",
+                  "displayName": "Avg Basket ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Basket ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_monthly_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "gross_profit",
+                      "displayName": "Gross Profit ($)"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Monthly Net Sales vs. Gross Profit Trend"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_region_sales_profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "gross_profit",
+                      "displayName": "Gross Profit ($)"
+                    }
+                  ]
+                },
+                "y": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  },
+                  {
+                    "fieldName": "units_sold",
+                    "displayName": "Units Sold"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Net Sales & Profit by Sales Region"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 4,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_family_column",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "y": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue & Margin by Product Family"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_omnichannel_pie",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "channel",
+                      "expression": "`channel`"
+                    },
+                    {
+                      "name": "gross_revenue",
+                      "expression": "ROUND(SUM(`gross_revenue`), 2)"
+                    },
+                    {
+                      "name": "total_orders",
+                      "expression": "SUM(`order_or_txn_count`)"
+                    },
+                    {
+                      "name": "total_units",
+                      "expression": "SUM(`total_units`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "gross_revenue",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Revenue ($)"
+                },
+                "color": {
+                  "fieldName": "channel",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Channel"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "total_orders",
+                    "displayName": "Orders / Transactions"
+                  },
+                  {
+                    "fieldName": "total_units",
+                    "displayName": "Total Units"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "POS In-Store vs. Online Streaming Revenue Share"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 9,
+            "width": 6,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p2_growth_momentum_seasonality",
+      "displayName": "2. Growth, Momentum & Seasonality",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p2_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 2. Growth, Momentum & Calendar Seasonality\n",
+                "YoY & MoM Revenue/Profit Velocity, Cumulative YTD Run-Rate, and Day-of-Week Seasonality"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_month_name",
+            "queries": [
+              {
+                "name": "q_p2_filter_month_name_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "month_name",
+                      "expression": "`month_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "month_name",
+                    "displayName": "Month Name",
+                    "queryName": "q_p2_filter_month_name_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Month Name"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_day_type",
+            "queries": [
+              {
+                "name": "q_p2_filter_day_type_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "day_type",
+                      "expression": "`day_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "day_type",
+                    "displayName": "Day Type",
+                    "queryName": "q_p2_filter_day_type_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Day Type (Weekend vs. Weekday)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 1,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_yoy_rev",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "yoy_rev_pct",
+                      "expression": "ROUND(((SUM(`net_sales`) - SUM(`prev_year_net_sales`)) / NULLIF(SUM(`prev_year_net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "yoy_rev_pct",
+                  "displayName": "YoY Net Sales Growth (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "YoY Net Sales Growth (%)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_mom_rev",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "mom_rev_pct",
+                      "expression": "ROUND(((SUM(`net_sales`) - SUM(`prev_month_net_sales`)) / NULLIF(SUM(`prev_month_net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "mom_rev_pct",
+                  "displayName": "MoM Net Sales Growth (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "MoM Net Sales Growth (%)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_yoy_profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "yoy_profit_pct",
+                      "expression": "ROUND(((SUM(`profit`) - SUM(`prev_year_profit`)) / NULLIF(SUM(`prev_year_profit`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "yoy_profit_pct",
+                  "displayName": "YoY Profit Growth (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "YoY Gross Profit Growth (%)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_realized_sales",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "realized_sales",
+                      "expression": "ROUND(SUM(`realized_net_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "realized_sales",
+                  "displayName": "Realized Net Sales ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Realized Net Sales After Returns ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_yoy_bars",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "prev_year_net_sales",
+                      "expression": "ROUND(SUM(`prev_year_net_sales`), 2)"
+                    },
+                    {
+                      "name": "yoy_rev_pct",
+                      "expression": "ROUND(((SUM(`net_sales`) - SUM(`prev_year_net_sales`)) / NULLIF(SUM(`prev_year_net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Current Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "prev_year_net_sales",
+                      "displayName": "Prior Year Net Sales ($)"
+                    }
+                  ]
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "yoy_rev_pct",
+                    "displayName": "YoY Revenue Growth (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Current Year vs. Prior Year Monthly Net Sales"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_ytd_area",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "ytd_sales",
+                      "expression": "ROUND(MAX(`region_ytd_net_sales`), 2)"
+                    },
+                    {
+                      "name": "ytd_profit",
+                      "expression": "ROUND(MAX(`region_ytd_profit`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "ytd_sales",
+                      "displayName": "Cumulative YTD Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "ytd_profit",
+                      "displayName": "Cumulative YTD Profit ($)"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cumulative YTD Net Sales & Profit Run-Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_seasonality_heatmap",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "month_name",
+                      "expression": "`month_name`"
+                    },
+                    {
+                      "name": "day_of_week",
+                      "expression": "`day_of_week`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "avg_basket",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(COUNT(DISTINCT `sales_key`), 0), 2)"
+                    },
+                    {
+                      "name": "txn_cnt",
+                      "expression": "COUNT(DISTINCT `sales_key`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "heatmap",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "fieldName": "day_of_week",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Day of Week"
+                },
+                "color": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "avg_basket",
+                    "displayName": "Avg Basket ($)"
+                  },
+                  {
+                    "fieldName": "txn_cnt",
+                    "displayName": "Transactions"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Month x Day-of-Week Revenue Seasonality"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_weekend_lift",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "day_type",
+                      "expression": "`day_type`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "avg_basket",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(COUNT(DISTINCT `sales_key`), 0), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "day_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Day Type"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "gross_profit",
+                      "displayName": "Gross Profit ($)"
+                    }
+                  ]
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "avg_basket",
+                    "displayName": "Avg Basket ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Weekend vs. Weekday Revenue & Profit Lift"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 10,
+            "width": 5,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3_regional_geographic_drilldown",
+      "displayName": "3. Regional & Geographic Drilldown",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p3_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 3. Regional & Geographic Drilldown (M-104 Regional Manager View)\n",
+                "Country -> Sales Region -> District -> State -> City Hierarchy (Automatically Scoped by Unity Catalog RLS)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_district",
+            "queries": [
+              {
+                "name": "q_p3_filter_district_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sales_district",
+                    "displayName": "Sales District",
+                    "queryName": "q_p3_filter_district_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales District"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_state",
+            "queries": [
+              {
+                "name": "q_p3_filter_state_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_state",
+                      "expression": "`store_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_state",
+                    "displayName": "State / Province",
+                    "queryName": "q_p3_filter_state_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "State / Province"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_city",
+            "queries": [
+              {
+                "name": "q_p3_filter_city_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_city",
+                      "expression": "`store_city`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_city",
+                    "displayName": "Store City",
+                    "queryName": "q_p3_filter_city_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store City"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_state_country",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_state",
+                      "expression": "`store_state`"
+                    },
+                    {
+                      "name": "store_country",
+                      "expression": "`store_country`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "y": {
+                  "fieldName": "store_state",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "State / Province"
+                },
+                "color": {
+                  "fieldName": "store_country",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Country"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue by State / Province & Country"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_region_district",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "y": {
+                  "fieldName": "sales_district",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales District"
+                },
+                "color": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Region -> District Ranked Revenue"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_district_quadrant",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "y": {
+                  "fieldName": "margin_pct",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Profit Margin (%)"
+                },
+                "color": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "size": {
+                  "fieldName": "units_sold",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Units Sold"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "sales_district",
+                    "displayName": "Sales District"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "District Revenue vs. Profit Margin Quadrant"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_table_geo_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_country",
+                      "expression": "`store_country`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    },
+                    {
+                      "name": "store_state",
+                      "expression": "`store_state`"
+                    },
+                    {
+                      "name": "store_city",
+                      "expression": "`store_city`"
+                    },
+                    {
+                      "name": "active_stores",
+                      "expression": "COUNT(DISTINCT `store_id`)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "store_country",
+                    "displayName": "Country"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region"
+                  },
+                  {
+                    "fieldName": "sales_district",
+                    "displayName": "District"
+                  },
+                  {
+                    "fieldName": "store_state",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "store_city",
+                    "displayName": "City"
+                  },
+                  {
+                    "fieldName": "active_stores",
+                    "displayName": "Active Stores"
+                  },
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales ($)"
+                  },
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Geographic Hierarchy Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 8,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p4_store_leaderboard_efficiency",
+      "displayName": "4. Store Leaderboard & Space Efficiency",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p4_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 4. Store Leaderboard & Space Efficiency\n",
+                "Store Revenue & Profit Rankings, Sales per SqFt Productivity, and Remodel Cohort Performance"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_store_name",
+            "queries": [
+              {
+                "name": "q_p4_filter_store_name_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name",
+                    "queryName": "q_p4_filter_store_name_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Name"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_sqft_tier",
+            "queries": [
+              {
+                "name": "q_p4_filter_sqft_tier_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sqft_tier",
+                      "expression": "`sqft_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sqft_tier",
+                    "displayName": "SqFt Tier",
+                    "queryName": "q_p4_filter_sqft_tier_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Footprint Tier (SqFt)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_remodel_date",
+            "queries": [
+              {
+                "name": "q_p4_filter_remodel_date_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "last_remodel_date",
+                      "expression": "`last_remodel_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "last_remodel_date",
+                    "displayName": "Last Remodel Date",
+                    "queryName": "q_p4_filter_remodel_date_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Last Remodel Date"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_top_stores",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "store_type",
+                      "expression": "MAX(`store_type`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "gross_profit",
+                      "displayName": "Gross Profit ($)"
+                    }
+                  ]
+                },
+                "y": {
+                  "fieldName": "store_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Store Name"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "store_type",
+                    "displayName": "Store Type"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Leaderboard \u2014 Net Sales & Gross Profit ($)"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_sales_per_sqft_rank",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    },
+                    {
+                      "name": "sales_per_sqft",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(MAX(`total_sqft`), 0), 2)"
+                    },
+                    {
+                      "name": "profit_per_sqft",
+                      "expression": "ROUND(SUM(`profit`) / NULLIF(MAX(`total_sqft`), 0), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sales_per_sqft",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales / SqFt ($)"
+                },
+                "y": {
+                  "fieldName": "store_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Store Name"
+                },
+                "color": {
+                  "fieldName": "store_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Store Type"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "profit_per_sqft",
+                    "displayName": "Profit / SqFt ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Space Productivity \u2014 Net Sales per SqFt ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_sqft_scatter",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    },
+                    {
+                      "name": "max_sqft",
+                      "expression": "MAX(`total_sqft`)"
+                    },
+                    {
+                      "name": "sales_per_sqft",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(MAX(`total_sqft`), 0), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "max_sqft",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Total Store SqFt"
+                },
+                "y": {
+                  "fieldName": "sales_per_sqft",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales / SqFt ($)"
+                },
+                "color": {
+                  "fieldName": "store_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Store Type"
+                },
+                "size": {
+                  "fieldName": "gross_profit",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Profit ($)"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Footprint (SqFt) vs. Sales Productivity"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_store_efficiency",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_id",
+                      "expression": "`store_id`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    },
+                    {
+                      "name": "total_sqft",
+                      "expression": "MAX(`total_sqft`)"
+                    },
+                    {
+                      "name": "grocery_sqft",
+                      "expression": "MAX(`grocery_sqft`)"
+                    },
+                    {
+                      "name": "last_remodel",
+                      "expression": "MAX(`last_remodel_date`)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "sales_per_sqft",
+                      "expression": "ROUND(SUM(`net_sales`) / NULLIF(MAX(`total_sqft`), 0), 2)"
+                    },
+                    {
+                      "name": "profit_per_sqft",
+                      "expression": "ROUND(SUM(`profit`) / NULLIF(MAX(`total_sqft`), 0), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "store_id",
+                    "displayName": "Store ID"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region"
+                  },
+                  {
+                    "fieldName": "store_type",
+                    "displayName": "Store Type"
+                  },
+                  {
+                    "fieldName": "total_sqft",
+                    "displayName": "Total SqFt"
+                  },
+                  {
+                    "fieldName": "grocery_sqft",
+                    "displayName": "Grocery SqFt"
+                  },
+                  {
+                    "fieldName": "last_remodel",
+                    "displayName": "Last Remodel"
+                  },
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales ($)"
+                  },
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Margin (%)"
+                  },
+                  {
+                    "fieldName": "sales_per_sqft",
+                    "displayName": "Net Sales / SqFt ($)"
+                  },
+                  {
+                    "fieldName": "profit_per_sqft",
+                    "displayName": "Profit / SqFt ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Complete Store Space Efficiency Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 8,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p5_product_category_profitability",
+      "displayName": "5. Product, Category & Brand Profitability",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p5_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 5. Product, Category & Brand Profitability\n",
+                "Family -> Brand Category -> SKU Margin Architecture, Unit Velocity, and Ranked Leaders"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_filter_category",
+            "queries": [
+              {
+                "name": "q_p5_filter_category_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category",
+                    "queryName": "q_p5_filter_category_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Category / Brand"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_filter_product_name",
+            "queries": [
+              {
+                "name": "q_p5_filter_product_name_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product Name",
+                    "queryName": "q_p5_filter_product_name_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Name"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_filter_product_sku",
+            "queries": [
+              {
+                "name": "q_p5_filter_product_sku_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_sku",
+                      "expression": "`product_sku`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_sku",
+                    "displayName": "Product SKU",
+                    "queryName": "q_p5_filter_product_sku_0_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product SKU"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_category_profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "gross_profit",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Profit ($)"
+                },
+                "y": {
+                  "fieldName": "product_category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Category"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Profit Contribution by Family & Category"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 4,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_sku_profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "gross_profit",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Profit ($)"
+                },
+                "y": {
+                  "fieldName": "product_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Name"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Products Ranked by Gross Profit ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 3,
+            "width": 4,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_sku_revenue",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "y": {
+                  "fieldName": "product_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Name"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "units_sold",
+                    "displayName": "Units Sold"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Profit Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Products Ranked by Net Sales Volume ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 3,
+            "width": 4,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_chart_price_velocity_scatter",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "avg_price",
+                      "expression": "ROUND(AVG(`unit_retail_price`), 2)"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "avg_price",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Avg Unit Price ($)"
+                },
+                "y": {
+                  "fieldName": "units_sold",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Units Sold"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "size": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Retail Price vs. Unit Velocity by Category"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p5_table_sku_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_id",
+                      "expression": "`product_id`"
+                    },
+                    {
+                      "name": "product_sku",
+                      "expression": "`product_sku`"
+                    },
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`quantity`)"
+                    },
+                    {
+                      "name": "unit_price",
+                      "expression": "ROUND(AVG(`unit_retail_price`), 2)"
+                    },
+                    {
+                      "name": "unit_cost_cls",
+                      "expression": "ROUND(AVG(`unit_cost`), 2)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "gross_profit",
+                      "expression": "ROUND(SUM(`profit`), 2)"
+                    },
+                    {
+                      "name": "margin_pct",
+                      "expression": "ROUND((SUM(`profit`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "product_id",
+                    "displayName": "Product ID"
+                  },
+                  {
+                    "fieldName": "product_sku",
+                    "displayName": "Product SKU"
+                  },
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product Name"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Family"
+                  },
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Category"
+                  },
+                  {
+                    "fieldName": "units_sold",
+                    "displayName": "Units Sold"
+                  },
+                  {
+                    "fieldName": "unit_price",
+                    "displayName": "Unit Price ($)"
+                  },
+                  {
+                    "fieldName": "unit_cost_cls",
+                    "displayName": "Unit Cost [CLS] ($)"
+                  },
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales ($)"
+                  },
+                  {
+                    "fieldName": "gross_profit",
+                    "displayName": "Gross Profit ($)"
+                  },
+                  {
+                    "fieldName": "margin_pct",
+                    "displayName": "Margin (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "SKU-Level Profitability Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 8,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p6_returns_drag_omnichannel",
+      "displayName": "6. Returns Drag & Omnichannel Realization",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p6_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 6. Returns Drag & Omnichannel Realization\n",
+                "Gross-to-Realized POS Revenue Erosion, Category Return Hotspots, and Real-Time Online vs. Batch POS Split"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_filter_channel",
+            "queries": [
+              {
+                "name": "q_p6_filter_channel_0_ds_omnichannel_mix",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "channel",
+                      "expression": "`channel`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "channel",
+                    "displayName": "Sales Channel",
+                    "queryName": "q_p6_filter_channel_0_ds_omnichannel_mix"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales Channel"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_filter_ret_category",
+            "queries": [
+              {
+                "name": "q_p6_filter_ret_category_0_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category",
+                    "queryName": "q_p6_filter_ret_category_0_ds_growth_and_returns_monthly"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Category"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 1,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_kpi_gross_pos",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "gross_sales",
+                      "expression": "ROUND(SUM(`gross_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gross_sales",
+                  "displayName": "Gross POS Sales ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Gross POS Sales ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_kpi_return_drag",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "return_value",
+                      "expression": "ROUND(SUM(`return_value`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "return_value",
+                  "displayName": "Return Value ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Return Value Drag ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_kpi_return_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "return_rate_pct",
+                      "expression": "ROUND((SUM(`return_value`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "return_rate_pct",
+                  "displayName": "Return Rate (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Return Rate (% of Sales)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_kpi_online_rev",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "online_rev",
+                      "expression": "ROUND(SUM(CASE WHEN `channel` = 'Online E-Commerce (Streaming)' THEN `gross_revenue` ELSE 0 END), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "online_rev",
+                  "displayName": "Online Revenue ($)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Online Streaming Revenue ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_chart_returns_erosion",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "realized_sales",
+                      "expression": "ROUND(SUM(`realized_net_sales`), 2)"
+                    },
+                    {
+                      "name": "return_value",
+                      "expression": "ROUND(SUM(`return_value`), 2)"
+                    },
+                    {
+                      "name": "return_rate_pct",
+                      "expression": "ROUND((SUM(`return_value`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "month_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "net_sales",
+                      "displayName": "Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "realized_sales",
+                      "displayName": "Realized Net Sales ($)"
+                    },
+                    {
+                      "fieldName": "return_value",
+                      "displayName": "Return Value Drag ($)"
+                    }
+                  ]
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "return_rate_pct",
+                    "displayName": "Return Rate (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Monthly Net Sales vs. Realized Revenue & Return Drag"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_chart_omnichannel_region",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "channel",
+                      "expression": "`channel`"
+                    },
+                    {
+                      "name": "gross_revenue",
+                      "expression": "ROUND(SUM(`gross_revenue`), 2)"
+                    },
+                    {
+                      "name": "order_cnt",
+                      "expression": "SUM(`order_or_txn_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "gross_revenue",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Revenue ($)"
+                },
+                "y": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "color": {
+                  "fieldName": "channel",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Channel"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "order_cnt",
+                    "displayName": "Orders / Transactions"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Batch POS vs. Streaming Online Revenue by Region"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_chart_high_return_cats",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    },
+                    {
+                      "name": "return_value",
+                      "expression": "ROUND(SUM(`return_value`), 2)"
+                    },
+                    {
+                      "name": "return_rate_pct",
+                      "expression": "ROUND((SUM(`return_value`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "return_unit_pct",
+                      "expression": "ROUND((SUM(`return_quantity`) / NULLIF(SUM(`units_sold`), 0)) * 100.0, 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "return_value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Return Value ($)"
+                },
+                "y": {
+                  "fieldName": "product_category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Category"
+                },
+                "tooltip": [
+                  {
+                    "fieldName": "return_rate_pct",
+                    "displayName": "Return Rate (%)"
+                  },
+                  {
+                    "fieldName": "return_unit_pct",
+                    "displayName": "Return Unit Rate (%)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Highest Return-Drag Categories ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p6_table_regional_returns",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "units_sold",
+                      "expression": "SUM(`units_sold`)"
+                    },
+                    {
+                      "name": "return_quantity",
+                      "expression": "SUM(`return_quantity`)"
+                    },
+                    {
+                      "name": "return_unit_pct",
+                      "expression": "ROUND((SUM(`return_quantity`) / NULLIF(SUM(`units_sold`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    },
+                    {
+                      "name": "return_value",
+                      "expression": "ROUND(SUM(`return_value`), 2)"
+                    },
+                    {
+                      "name": "return_rate_pct",
+                      "expression": "ROUND((SUM(`return_value`) / NULLIF(SUM(`net_sales`), 0)) * 100.0, 2)"
+                    },
+                    {
+                      "name": "realized_sales",
+                      "expression": "ROUND(SUM(`realized_net_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family"
+                  },
+                  {
+                    "fieldName": "units_sold",
+                    "displayName": "Units Sold"
+                  },
+                  {
+                    "fieldName": "return_quantity",
+                    "displayName": "Units Returned"
+                  },
+                  {
+                    "fieldName": "return_unit_pct",
+                    "displayName": "Return Unit Rate (%)"
+                  },
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales ($)"
+                  },
+                  {
+                    "fieldName": "return_value",
+                    "displayName": "Return Value ($)"
+                  },
+                  {
+                    "fieldName": "return_rate_pct",
+                    "displayName": "Return Rate (%)"
+                  },
+                  {
+                    "fieldName": "realized_sales",
+                    "displayName": "Realized Net Sales ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Regional Returns & Realization Summary"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 10,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p7_transaction_governance_ledger",
+      "displayName": "7. Transaction Drill-Through & RLS/CLS Ledger",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p7_hdr",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 7. Transaction Drill-Through & RLS/CLS Governance Ledger\n",
+                "Point-in-Time SCD Type 2 Customer Join (M-49), Regional Row Filtering (M-67), Financial Masking (M-69), and PII Masking (M-68)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_filter_member_card",
+            "queries": [
+              {
+                "name": "q_p7_filter_member_card_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "member_card",
+                      "expression": "`member_card`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "member_card",
+                    "displayName": "SCD2 Member Card",
+                    "queryName": "q_p7_filter_member_card_0_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Historical SCD2 Member Card"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_filter_store_name",
+            "queries": [
+              {
+                "name": "q_p7_filter_store_name_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_filter_store_name_1_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name",
+                    "queryName": "q_p7_filter_store_name_0_ds_transaction_customer_ledger"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name",
+                    "queryName": "q_p7_filter_store_name_1_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Name (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_filter_sales_key",
+            "queries": [
+              {
+                "name": "q_p7_filter_sales_key_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "sales_key",
+                      "expression": "`sales_key`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sales_key",
+                    "displayName": "Sales Key",
+                    "queryName": "q_p7_filter_sales_key_0_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales Key Lookup"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 1,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_dt_district",
+            "queries": [
+              {
+                "name": "q_p7_dt_district_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_dt_district_1_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_district",
+                      "expression": "`sales_district`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sales_district",
+                    "displayName": "Sales District",
+                    "queryName": "q_p7_dt_district_0_ds_transaction_customer_ledger"
+                  },
+                  {
+                    "fieldName": "sales_district",
+                    "displayName": "Sales District",
+                    "queryName": "q_p7_dt_district_1_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales District (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_dt_category",
+            "queries": [
+              {
+                "name": "q_p7_dt_category_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_dt_category_1_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_dt_category_2_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category",
+                    "queryName": "q_p7_dt_category_0_ds_transaction_customer_ledger"
+                  },
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category",
+                    "queryName": "q_p7_dt_category_1_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Product Category",
+                    "queryName": "q_p7_dt_category_2_ds_growth_and_returns_monthly"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Category (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_dt_product_name",
+            "queries": [
+              {
+                "name": "q_p7_dt_product_name_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_dt_product_name_1_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product Name",
+                    "queryName": "q_p7_dt_product_name_0_ds_transaction_customer_ledger"
+                  },
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product Name",
+                    "queryName": "q_p7_dt_product_name_1_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Name (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_dt_state",
+            "queries": [
+              {
+                "name": "q_p7_dt_state_0_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "store_state",
+                      "expression": "`store_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p7_dt_state_1_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_state",
+                      "expression": "`store_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_state",
+                    "displayName": "State / Province",
+                    "queryName": "q_p7_dt_state_0_ds_transaction_customer_ledger"
+                  },
+                  {
+                    "fieldName": "store_state",
+                    "displayName": "State / Province",
+                    "queryName": "q_p7_dt_state_1_ds_sales_star_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "State / Province (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 3,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_kpi_viewer_id",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "viewer_identity",
+                      "expression": "MAX(`viewer_identity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "viewer_identity",
+                  "displayName": "Viewer Email"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Viewer Identity"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_kpi_entitled_regions",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "entitled_regions",
+                      "expression": "COUNT(DISTINCT `sales_region`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "entitled_regions",
+                  "displayName": "Visible Regions"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Entitled Regions Visible (RLS)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 5,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_kpi_visible_rows",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "visible_rows",
+                      "expression": "COUNT(`sales_key`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "visible_rows",
+                  "displayName": "Visible Transactions"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Visible Fact Rows"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 5,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_chart_scd2_card_rev",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "member_card",
+                      "expression": "`member_card`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "ROUND(SUM(`net_sales`), 2)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_sales",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Net Sales ($)"
+                },
+                "y": {
+                  "fieldName": "member_card",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Historical SCD2 Tier"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue by Point-in-Time SCD2 Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 3,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "p7_table_rls_cls_ledger",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "transaction_date",
+                      "expression": "`transaction_date`"
+                    },
+                    {
+                      "name": "sales_key",
+                      "expression": "`sales_key`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "member_card",
+                      "expression": "`member_card`"
+                    },
+                    {
+                      "name": "quantity",
+                      "expression": "`quantity`"
+                    },
+                    {
+                      "name": "net_sales",
+                      "expression": "`net_sales`"
+                    },
+                    {
+                      "name": "unit_cost",
+                      "expression": "`unit_cost`"
+                    },
+                    {
+                      "name": "total_cost",
+                      "expression": "`total_cost`"
+                    },
+                    {
+                      "name": "profit",
+                      "expression": "`profit`"
+                    },
+                    {
+                      "name": "customer_name",
+                      "expression": "`customer_name`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "phone",
+                      "expression": "`phone`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "transaction_date",
+                    "displayName": "Txn Date"
+                  },
+                  {
+                    "fieldName": "sales_key",
+                    "displayName": "Sales Key"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region [RLS]"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store"
+                  },
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product"
+                  },
+                  {
+                    "fieldName": "member_card",
+                    "displayName": "Historical SCD2 Tier"
+                  },
+                  {
+                    "fieldName": "quantity",
+                    "displayName": "Qty"
+                  },
+                  {
+                    "fieldName": "net_sales",
+                    "displayName": "Net Sales [$]"
+                  },
+                  {
+                    "fieldName": "unit_cost",
+                    "displayName": "Unit Cost [Financial CLS]"
+                  },
+                  {
+                    "fieldName": "total_cost",
+                    "displayName": "Total Cost [Financial CLS]"
+                  },
+                  {
+                    "fieldName": "profit",
+                    "displayName": "Gross Profit [Financial CLS]"
+                  },
+                  {
+                    "fieldName": "customer_name",
+                    "displayName": "Customer Name [PII CLS]"
+                  },
+                  {
+                    "fieldName": "email",
+                    "displayName": "Email [PII CLS]"
+                  },
+                  {
+                    "fieldName": "phone",
+                    "displayName": "Phone [PII CLS]"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Line-Item RLS & CLS Audit Ledger"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 7,
+            "width": 9,
+            "height": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_filters_panel",
+      "displayName": "Global Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layout": [
+        {
+          "widget": {
+            "name": "gf_date_range",
+            "queries": [
+              {
+                "name": "q_gf_date_range_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "transaction_date",
+                      "expression": "`transaction_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_date_range_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "month_start",
+                      "expression": "`month_start`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_date_range_2_ds_omnichannel_mix",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "transaction_date",
+                      "expression": "`transaction_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_date_range_3_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "transaction_date",
+                      "expression": "`transaction_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "transaction_date",
+                    "displayName": "Transaction Date",
+                    "queryName": "q_gf_date_range_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "month_start",
+                    "displayName": "Month",
+                    "queryName": "q_gf_date_range_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "transaction_date",
+                    "displayName": "Event Date",
+                    "queryName": "q_gf_date_range_2_ds_omnichannel_mix"
+                  },
+                  {
+                    "fieldName": "transaction_date",
+                    "displayName": "Transaction Date",
+                    "queryName": "q_gf_date_range_3_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Date Range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_fiscal_year",
+            "queries": [
+              {
+                "name": "q_gf_fiscal_year_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_fiscal_year_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_fiscal_year_2_ds_omnichannel_mix",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_fiscal_year_3_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "year",
+                    "displayName": "Fiscal Year",
+                    "queryName": "q_gf_fiscal_year_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "year",
+                    "displayName": "Fiscal Year",
+                    "queryName": "q_gf_fiscal_year_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "year",
+                    "displayName": "Fiscal Year",
+                    "queryName": "q_gf_fiscal_year_2_ds_omnichannel_mix"
+                  },
+                  {
+                    "fieldName": "year",
+                    "displayName": "Fiscal Year",
+                    "queryName": "q_gf_fiscal_year_3_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Fiscal Year"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_quarter",
+            "queries": [
+              {
+                "name": "q_gf_quarter_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "quarter",
+                      "expression": "`quarter`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_quarter_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "quarter",
+                      "expression": "`quarter`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_quarter_2_ds_omnichannel_mix",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "quarter",
+                      "expression": "`quarter`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_quarter_3_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "quarter",
+                      "expression": "`quarter`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "quarter",
+                    "displayName": "Quarter",
+                    "queryName": "q_gf_quarter_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "quarter",
+                    "displayName": "Quarter",
+                    "queryName": "q_gf_quarter_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "quarter",
+                    "displayName": "Quarter",
+                    "queryName": "q_gf_quarter_2_ds_omnichannel_mix"
+                  },
+                  {
+                    "fieldName": "quarter",
+                    "displayName": "Quarter",
+                    "queryName": "q_gf_quarter_3_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quarter"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_sales_region",
+            "queries": [
+              {
+                "name": "q_gf_sales_region_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_2_ds_omnichannel_mix",
+                "query": {
+                  "datasetName": "ds_omnichannel_mix",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_3_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_2_ds_omnichannel_mix"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_3_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales Region (RLS)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_country",
+            "queries": [
+              {
+                "name": "q_gf_country_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_country",
+                      "expression": "`store_country`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_country_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "store_country",
+                      "expression": "`store_country`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_country_2_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "store_country",
+                      "expression": "`store_country`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_country",
+                    "displayName": "Country",
+                    "queryName": "q_gf_country_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "store_country",
+                    "displayName": "Country",
+                    "queryName": "q_gf_country_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "store_country",
+                    "displayName": "Country",
+                    "queryName": "q_gf_country_2_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Country"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_store_type",
+            "queries": [
+              {
+                "name": "q_gf_store_type_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_store_type_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_store_type_2_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "store_type",
+                      "expression": "`store_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_type",
+                    "displayName": "Store Type",
+                    "queryName": "q_gf_store_type_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "store_type",
+                    "displayName": "Store Type",
+                    "queryName": "q_gf_store_type_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "store_type",
+                    "displayName": "Store Type",
+                    "queryName": "q_gf_store_type_2_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Store Type"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_product_family",
+            "queries": [
+              {
+                "name": "q_gf_product_family_0_ds_sales_star_core",
+                "query": {
+                  "datasetName": "ds_sales_star_core",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_product_family_1_ds_growth_and_returns_monthly",
+                "query": {
+                  "datasetName": "ds_growth_and_returns_monthly",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_product_family_2_ds_transaction_customer_ledger",
+                "query": {
+                  "datasetName": "ds_transaction_customer_ledger",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family",
+                    "queryName": "q_gf_product_family_0_ds_sales_star_core"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family",
+                    "queryName": "q_gf_product_family_1_ds_growth_and_returns_monthly"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family",
+                    "queryName": "q_gf_product_family_2_ds_transaction_customer_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Family"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}
