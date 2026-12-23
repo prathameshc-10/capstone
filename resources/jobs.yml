@@ -149,6 +149,76 @@ resources:
               env: "{{job.parameters.env}}"
               catalog: "{{job.parameters.catalog}}"
 
+        - task_key: refresh_customer_analytics_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.customer_analytics.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_returns_analysis_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.returns_analysis.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_cost_ops_monitoring_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.cost_operational_monitoring.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_governance_security_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.governance_security.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_regional_manager_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.regional_manager.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_pipeline_monitoring_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.declarative_pipeline_monitoring.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_jobs_ops_monitoring_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.jobs_and_ops_monitoring.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_dq_governance_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.data_quality_governance.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_realtime_orders_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.realtime_orders.id}
+            warehouse_id: ${var.warehouse_id}
+
+        - task_key: refresh_sales_and_profit_dashboard
+          depends_on:
+            - task_key: run_post_deploy_smoke_tests
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.sales_and_profit.id}
+            warehouse_id: ${var.warehouse_id}
+
     job_maven_smoke_test:
       name: "job_maven_smoke_test_${var.env}"
       max_concurrent_runs: 1
