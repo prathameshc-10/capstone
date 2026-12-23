@@ -79,7 +79,7 @@ jobs:
         uses: databricks/setup-cli@main
 
       - name: Deploy Bundle to Isolated TEST Target (maven_test)
-        run: databricks bundle deploy -t test
+        run: databricks bundle deploy -t test --auto-approve
 
       - name: Run Master Orchestrator in TEST
         run: databricks bundle run job_maven_master_orchestrator -t test
@@ -106,7 +106,7 @@ jobs:
         uses: databricks/setup-cli@main
 
       - name: Deploy Approved Release to PROD Target (maven_prod)
-        run: databricks bundle deploy -t prod
+        run: databricks bundle deploy -t prod --auto-approve
 
       - name: Run Read-Only Post-Deploy Smoke Checks in PROD
         run: databricks bundle run job_maven_smoke_test -t prod
