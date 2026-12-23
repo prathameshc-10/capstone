@@ -1,6 +1,6 @@
 -- Databricks notebook source
--- M-73 | Customer PII classification
--- Tags describe data. The masks and row filters in rls_and_masking.sql enforce access.
+-- Customer PII classification
+-- Tags describe data. The masks and row filters in rls_cls_masking_recovered enforce access.
 
 -- dim_customer
 ALTER MATERIALIZED VIEW maven_dev.gold.dim_customer
@@ -18,7 +18,7 @@ ALTER MATERIALIZED VIEW maven_dev.gold.dim_customer
 
 -- COMMAND ----------
 
--- M-73 | Financial and payment classification
+-- | Financial and payment classification
 
 -- dim_product
 ALTER MATERIALIZED VIEW maven_dev.gold.dim_product
@@ -70,7 +70,7 @@ ALTER MATERIALIZED VIEW maven_dev.gold.fact_order_amendments
 
 -- COMMAND ----------
 
--- A-75 | Secure customer sales
+-- Secure customer sales
 -- Requires the Gold row filters and column masks. This cell grants no access.
 -- Join the customer version referenced by the sale.
 CREATE OR REPLACE VIEW maven_dev.gold.vw_secure_customer_sales AS
@@ -110,7 +110,7 @@ INNER JOIN maven_dev.gold.dim_customer AS c
 
 -- COMMAND ----------
 
--- Verification | Run after the view exists.
+
 -- Expect 23 classified columns for this scope, with two tags per column.
 SELECT table_name, column_name, tag_name, tag_value
 FROM maven_dev.information_schema.column_tags
