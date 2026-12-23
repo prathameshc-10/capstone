@@ -1,5 +1,4 @@
 # Databricks notebook source
-# Databricks notebook source
 # Cell 1: Configuration & Table Registry (Aligned with bronze_streaming & silver_streaming)
 
 from pyspark import pipelines as dp
@@ -40,8 +39,7 @@ def gold_dim_ref(dim_name: str) -> str:
 
 # COMMAND ----------
 
-# COMMAND ----------
-# Cell 2: Reusable Streaming, RLS & Quarantine Helpers (M-57)
+# Cell 2: Reusable Streaming, RLS & Quarantine Helpers
 
 # ==============================================================================
 # 1. REUSABLE LOOKUPS, REGION RESOLUTION & MONITORING HELPERS
@@ -103,7 +101,6 @@ def summarize_quarantine_tables(table_keys: list) -> DataFrame:
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 3: Streaming Fact Tables — Online Orders & Order Lines (M-53, M-55, M-57)
 
 @dp.table(
@@ -210,7 +207,6 @@ def fact_online_order_lines():
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 4: Real-Time Business Summary Materialized Views (M-56, M-57)
 
 @dp.materialized_view(
@@ -322,7 +318,6 @@ def gold_inventory_status():
 
 # COMMAND ----------
 
-# COMMAND ----------
 # Cell 5: Streaming Operational Health & Quarantine Monitoring (A-33, M-56)
 
 @dp.materialized_view(

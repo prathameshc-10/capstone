@@ -1,111 +1,152 @@
 {
   "datasets": [
     {
-      "name": "buyers",
-      "displayName": "Customer journeys · POS",
+      "name": "flows",
+      "displayName": "Sales and returns by month, product and store",
       "queryLines": [
-        "WITH baskets AS (\n",
-        " SELECT customer_id, transaction_date AS visit_day, store_id, max(sales_region) AS region,\n",
-        "        sum(net_sales) AS spend, sum(quantity) AS units\n",
+        "WITH flows AS (\n",
+        " SELECT transaction_date AS dt, product_id, store_id, sales_region, quantity AS sold, net_sales AS revenue, 0 AS refunded_units, 0.0 AS amount, 0 AS lines\n",
         " FROM maven_dev.gold.fact_sales\n",
-        " WHERE customer_id IS NOT NULL AND transaction_date IS NOT NULL\n",
-        " GROUP BY customer_id, transaction_date, store_id\n",
-        "), visits AS (\n",
-        " SELECT *, dense_rank() OVER (PARTITION BY customer_id ORDER BY visit_day) AS day_num,\n",
-        "        max(visit_day) OVER () AS cutoff\n",
-        " FROM baskets\n",
-        "), people AS (\n",
-        " SELECT customer_id, min(struct(visit_day,store_id,region)).region AS first_region,\n",
-        "        min(visit_day) AS first_day, max(visit_day) AS last_day, max(cutoff) AS as_of_day,\n",
-        "        datediff(min(IF(day_num=2,visit_day,NULL)),min(visit_day)) AS gap_days,\n",
-        "        count(*) AS baskets, max(day_num) AS days_active, sum(spend) AS ltv, sum(units) AS units\n",
-        " FROM visits GROUP BY customer_id\n",
-        "), cards AS (\n",
-        " SELECT customer_id, max(loyalty_card_tier) AS card\n",
-        " FROM maven_dev.semantic.customer_lifetime_value GROUP BY customer_id\n",
+        " UNION ALL\n",
+        " SELECT return_date, product_id, store_id, sales_region, 0, 0.0, return_quantity, return_value, 1\n",
+        " FROM maven_dev.gold.fact_returns\n",
         ")\n",
-        "SELECT first_region, coalesce(card,'Unassigned') AS membership,\n",
-        " date_format(first_day,'yyyy-MM') AS cohort, year(first_day) AS joined_year,\n",
-        " days_active, baskets, ltv, units, gap_days,\n",
-        " IF(days_active>1,1,0) AS returning,\n",
-        " IF(datediff(as_of_day,first_day)>=90,IF(gap_days<=90,1,0),NULL) AS back90,\n",
-        " IF(datediff(as_of_day,first_day)>=365,IF(gap_days<=365,1,0),NULL) AS back365,\n",
-        " CASE WHEN days_active=1 THEN '1 day' WHEN days_active<=3 THEN '2–3 days' WHEN days_active<=5 THEN '4–5 days' ELSE '6+ days' END AS frequency_band,\n",
-        " CASE WHEN days_active=1 THEN 'One visit day' WHEN datediff(as_of_day,last_day)>365 THEN 'Lapsed repeat' WHEN days_active>=5 THEN 'Frequent' ELSE 'Active repeat' END AS segment,\n",
-        " CASE WHEN ltv<10 THEN '01   Under $10' WHEN ltv<25 THEN '02   $10–24' WHEN ltv<50 THEN '03   $25–49' WHEN ltv<75 THEN '04   $50–74' ELSE '05   $75+' END AS value_band,\n",
-        " CASE WHEN gap_days IS NULL THEN '05   No return' WHEN gap_days<=30 THEN '01   1–30 days' WHEN gap_days<=90 THEN '02   31–90 days' WHEN gap_days<=365 THEN '03   91–365 days' ELSE '04   Over a year' END AS return_band\n",
-        "FROM people LEFT JOIN cards USING(customer_id)\n"
+        "SELECT date_format(f.dt,'yyyy-MM') AS period_label, year(f.dt) AS sale_year, f.sales_region AS region,\n",
+        " p.product_family AS family, p.product_category AS category, p.product_brand AS brand,\n",
+        " f.product_id, concat(p.product_name,' · ',cast(f.product_id as string)) AS product, s.store_name AS store, s.store_type AS store_format,\n",
+        " sum(f.sold) AS sold, sum(f.revenue) AS revenue, sum(f.refunded_units) AS returned, sum(f.amount) AS amount, sum(f.lines) AS return_lines\n",
+        "FROM flows f LEFT JOIN maven_dev.gold.dim_product p ON f.product_id=p.product_id\n",
+        "LEFT JOIN maven_dev.gold.dim_store s ON f.store_id=s.store_id\n",
+        "GROUP BY ALL\n"
       ],
       "columns": [
         {
-          "displayName": "metric_buyers",
-          "description": "Customers",
-          "expression": "COUNT(1)"
+          "displayName": "metric_rate",
+          "description": "Unit return rate",
+          "expression": "CASE\r\n    WHEN SUM(`sold`) > 0\r\n    THEN ROUND(100.0 * SUM(`returned`) / SUM(`sold`), 2)\r\n    ELSE 0.0\r\nEND"
         },
         {
-          "displayName": "metric_repeat",
-          "description": "Repeat rate",
-          "expression": "100.0*AVG(`returning`)"
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
         },
         {
-          "displayName": "metric_basket",
-          "description": "Est. average basket",
-          "expression": "SUM(`ltv`)/NULLIF(SUM(`baskets`),0)"
+          "displayName": "metric_returned",
+          "description": "Units returned",
+          "expression": "SUM(`returned`)"
         },
         {
-          "displayName": "metric_value",
-          "description": "Average LTV",
-          "expression": "AVG(`ltv`)"
+          "displayName": "metric_sold",
+          "description": "Units sold",
+          "expression": "SUM(`sold`)"
         },
         {
-          "displayName": "metric_sales",
-          "description": "Net sales",
-          "expression": "SUM(`ltv`)"
+          "displayName": "metric_products",
+          "description": "Products returned",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`product_id`,NULL))"
         },
         {
-          "displayName": "metric_freq",
-          "description": "Avg. shopping days",
-          "expression": "AVG(`days_active`)"
+          "displayName": "metric_per",
+          "description": "Value per returned unit",
+          "expression": "SUM(`amount`)/NULLIF(SUM(`returned`),0)"
         },
         {
-          "displayName": "metric_again",
-          "description": "Repeat customers",
-          "expression": "SUM(`returning`)"
+          "displayName": "metric_share",
+          "description": "Returns / net sales",
+          "expression": "100.0*SUM(`amount`)/NULLIF(SUM(`revenue`),0)"
         },
         {
-          "displayName": "metric_once",
-          "description": "One-day buyers",
-          "expression": "COUNT(1)-SUM(`returning`)"
+          "displayName": "metric_lines",
+          "description": "Return lines",
+          "expression": "SUM(`return_lines`)"
         },
         {
-          "displayName": "metric_qtr",
-          "description": "90-day return rate",
-          "expression": "100.0*AVG(`back90`)"
+          "displayName": "metric_stores",
+          "description": "Stores with returns",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`store`,NULL))"
+        }
+      ]
+    },
+    {
+      "name": "ranking",
+      "displayName": "Product Pareto · full history",
+      "queryLines": [
+        "WITH totals AS (\n",
+        " SELECT r.product_id, max(p.product_name) AS product, max(p.product_category) AS category,\n",
+        " sum(r.return_quantity) AS returned, round(sum(r.return_value),2) AS amount\n",
+        " FROM maven_dev.gold.fact_returns r LEFT JOIN maven_dev.gold.dim_product p ON r.product_id=p.product_id\n",
+        " GROUP BY r.product_id\n",
+        "), ranks AS (\n",
+        " SELECT *, row_number() OVER(ORDER BY amount DESC,product_id) AS place,\n",
+        " sum(amount) OVER(ORDER BY amount DESC,product_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running,\n",
+        " sum(amount) OVER() AS total FROM totals\n",
+        ")\n",
+        "SELECT *, 100*running/nullif(total,0) AS cumulative,\n",
+        " IF(running-amount<0.8*total,1,0) AS in_core,\n",
+        " IF(place<=10,amount,0) AS top_amount,\n",
+        " concat(lpad(cast(place AS STRING),4,'0'),'  ',product) AS label\n",
+        "FROM ranks ORDER BY place\n"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
         },
         {
-          "displayName": "metric_yr",
-          "description": "365-day return rate",
-          "expression": "100.0*AVG(`back365`)"
+          "displayName": "metric_products",
+          "description": "Products returned",
+          "expression": "COUNT(DISTINCT IF(`returned`>0,`product_id`,NULL))"
         },
         {
-          "displayName": "metric_wait",
-          "description": "Median days to return",
-          "expression": "PERCENTILE_APPROX(`gap_days`,0.5)"
+          "displayName": "metric_core",
+          "description": "Products to reach 80%",
+          "expression": "SUM(`in_core`)"
         },
         {
-          "displayName": "metric_med",
-          "description": "Median LTV",
-          "expression": "PERCENTILE_APPROX(`ltv`,0.5)"
+          "displayName": "metric_top",
+          "description": "Top 10 share",
+          "expression": "100.0*SUM(`top_amount`)/NULLIF(SUM(`amount`),0)"
         },
         {
-          "displayName": "metric_units",
-          "description": "Units per basket",
-          "expression": "SUM(`units`)/NULLIF(SUM(`baskets`),0)"
+          "displayName": "metric_peak",
+          "description": "Highest product value",
+          "expression": "MAX(`amount`)"
         },
         {
-          "displayName": "metric_volume",
-          "description": "Estimated baskets",
-          "expression": "SUM(`baskets`)"
+          "displayName": "metric_cum",
+          "description": "Cumulative share",
+          "expression": "MAX(`cumulative`)"
+        }
+      ]
+    },
+    {
+      "name": "leaders",
+      "displayName": "Ten highest return values",
+      "queryLines": [
+        "SELECT * FROM (\n",
+        "WITH totals AS (\n",
+        " SELECT r.product_id, max(p.product_name) AS product, max(p.product_category) AS category,\n",
+        " sum(r.return_quantity) AS returned, round(sum(r.return_value),2) AS amount\n",
+        " FROM maven_dev.gold.fact_returns r LEFT JOIN maven_dev.gold.dim_product p ON r.product_id=p.product_id\n",
+        " GROUP BY r.product_id\n",
+        "), ranks AS (\n",
+        " SELECT *, row_number() OVER(ORDER BY amount DESC,product_id) AS place,\n",
+        " sum(amount) OVER(ORDER BY amount DESC,product_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running,\n",
+        " sum(amount) OVER() AS total FROM totals\n",
+        ")\n",
+        "SELECT *, 100*running/nullif(total,0) AS cumulative,\n",
+        " IF(running-amount<0.8*total,1,0) AS in_core,\n",
+        " IF(place<=10,amount,0) AS top_amount,\n",
+        " concat(lpad(cast(place AS STRING),4,'0'),'  ',product) AS label\n",
+        "FROM ranks ORDER BY place\n",
+        ") ranked WHERE place <= 10"
+      ],
+      "columns": [
+        {
+          "displayName": "metric_amount",
+          "description": "Return value",
+          "expression": "SUM(`amount`)"
         }
       ]
     }
@@ -124,10 +165,20 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   CUSTOMER ANALYTICS     •     01 / 04\n# Customer base at a glance\nEach buyer counts once. Use the filters to compare customers by where and when they first shopped."
+                    "## Returns overview\nCompare the value of returns with the percentage of sold units returned during the selected period."
                   ],
                   "fields": []
                 }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
               }
             }
           },
@@ -135,7 +186,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -145,11 +196,11 @@
               {
                 "name": "filter1",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "first_region",
-                      "expression": "`first_region`"
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
                     }
                   ],
                   "disaggregated": false
@@ -160,14 +211,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase region",
+                "title": "Year",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter1",
-                    "fieldName": "first_region"
+                    "fieldName": "sale_year"
                   }
                 ]
               }
@@ -175,7 +226,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -187,11 +238,11 @@
               {
                 "name": "filter2",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "joined_year",
-                      "expression": "`joined_year`"
+                      "name": "region",
+                      "expression": "`region`"
                     }
                   ],
                   "disaggregated": false
@@ -202,14 +253,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase year",
+                "title": "Sales region",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter2",
-                    "fieldName": "joined_year"
+                    "fieldName": "region"
                   }
                 ]
               }
@@ -217,7 +268,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -229,11 +280,11 @@
               {
                 "name": "filter3",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "membership",
-                      "expression": "`membership`"
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -244,14 +295,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Loyalty card",
+                "title": "Product family",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter3",
-                    "fieldName": "membership"
+                    "fieldName": "family"
                   }
                 ]
               }
@@ -259,7 +310,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -271,11 +322,11 @@
               {
                 "name": "filter4",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "category",
+                      "expression": "`category`"
                     }
                   ],
                   "disaggregated": false
@@ -286,14 +337,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Customer segment",
+                "title": "Product category",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter4",
-                    "fieldName": "segment"
+                    "fieldName": "category"
                   }
                 ]
               }
@@ -301,7 +352,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -313,11 +364,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     }
                   ],
                   "disaggregated": false
@@ -329,34 +380,42 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Customers"
+                "title": "Unit return rate"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Customers",
-                  "rowNumber": 0
+                  "fieldName": "Unit return rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#D8F2EC",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#D8F2EC",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -366,11 +425,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Repeat rate",
-                      "expression": "measure(metric_repeat)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     }
                   ],
                   "disaggregated": false
@@ -382,42 +441,42 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Repeat rate"
+                "title": "Return value"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Repeat rate",
+                  "fieldName": "Return value",
                   "rowNumber": 0,
                   "format": {
                     "type": "number-plain",
                     "decimalPlaces": {
                       "type": "exact",
-                      "places": 1
+                      "places": 2
                     }
                   },
-                  "formatTemplate": "{{ @formatted }}%"
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E8E4FA",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E8E4FA",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -427,11 +486,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Est. average basket",
-                      "expression": "measure(metric_basket)"
+                      "name": "Units returned",
+                      "expression": "measure(metric_returned)"
                     }
                   ],
                   "disaggregated": false
@@ -443,42 +502,34 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Est. average basket"
+                "title": "Units returned"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Est. average basket",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "fieldName": "Units returned",
+                  "rowNumber": 0
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FDEAD9",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FDEAD9",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -488,11 +539,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Average LTV",
-                      "expression": "measure(metric_value)"
+                      "name": "Units sold",
+                      "expression": "measure(metric_sold)"
                     }
                   ],
                   "disaggregated": false
@@ -504,42 +555,34 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Average LTV"
+                "title": "Units sold"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Average LTV",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  },
-                  "formatTemplate": "$ {{ @formatted }}"
+                  "fieldName": "Units sold",
+                  "rowNumber": 0
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#DDEBFA",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#DDEBFA",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -549,18 +592,24 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "cohort",
-                      "expression": "`cohort`"
+                      "name": "period_label",
+                      "expression": "`period_label`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`period_label`"
+                    }
+                  ]
                 }
               }
             ],
@@ -569,38 +618,40 @@
               "widgetType": "area",
               "frame": {
                 "showTitle": true,
-                "title": "New customers by first purchase month"
+                "title": "Monthly return value ($)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "cohort",
+                  "fieldName": "period_label",
                   "scale": {
                     "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Month"
                 },
                 "y": {
-                  "fieldName": "Customers",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -610,15 +661,15 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "membership",
-                      "expression": "`membership`"
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -630,32 +681,34 @@
               "widgetType": "pie",
               "frame": {
                 "showTitle": true,
-                "title": "Loyalty card mix"
+                "title": "Share of return value by family"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "angle": {
-                  "fieldName": "Customers",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "color": {
-                  "fieldName": "membership",
+                  "fieldName": "family",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -665,58 +718,66 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Net sales",
-                      "expression": "measure(metric_sales)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     },
                     {
-                      "name": "first_region",
-                      "expression": "`first_region`"
+                      "name": "period_label",
+                      "expression": "`period_label`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`period_label`"
+                    }
+                  ]
                 }
               }
             ],
             "spec": {
               "version": 3,
-              "widgetType": "bar",
+              "widgetType": "line",
               "frame": {
                 "showTitle": true,
-                "title": "Net sales by first purchase region ($)"
+                "title": "Monthly unit return rate (%)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Net sales",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "first_region",
+                  "fieldName": "period_label",
                   "scale": {
                     "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Unit return rate"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -726,18 +787,24 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "frequency_band",
-                      "expression": "`frequency_band`"
+                      "name": "region",
+                      "expression": "`region`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
                 }
               }
             ],
@@ -746,38 +813,50 @@
               "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "How often customers shop · distinct days"
+                "title": "Return value by region ($)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "frequency_band",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "Customers",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
+                },
+                "y": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Sales region"
+                },
+                "color": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Sales region"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -789,7 +868,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Reading the numbers**  •  Repeat customers shopped on two or more dates. Estimated baskets group purchases by customer, store and day. LTV is observed POS net sales per customer across the available history."
+                    "**Metric notes**   ·   The rate divides returned units by units sold. Returns can relate to earlier sales. With no units sold, the rate displays 0%."
                   ],
                   "fields": []
                 }
@@ -798,9 +877,9 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 18,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -809,7 +888,7 @@
     },
     {
       "name": "p2",
-      "displayName": "Loyalty & Segments",
+      "displayName": "Category Mix",
       "layout": [
         {
           "widget": {
@@ -820,10 +899,20 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   CUSTOMER ANALYTICS     •     02 / 04\n# Who keeps coming back?\nCompare loyalty card membership with shopping habits. A card reflects current membership, while segments describe observed purchases."
+                    "## Which categories drive returns?\nCompare return value with the unit return rate to distinguish high sales volume from frequent returns."
                   ],
                   "fields": []
                 }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
               }
             }
           },
@@ -831,7 +920,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -841,11 +930,11 @@
               {
                 "name": "filter15",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "first_region",
-                      "expression": "`first_region`"
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
                     }
                   ],
                   "disaggregated": false
@@ -856,14 +945,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase region",
+                "title": "Year",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter15",
-                    "fieldName": "first_region"
+                    "fieldName": "sale_year"
                   }
                 ]
               }
@@ -871,7 +960,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -883,11 +972,11 @@
               {
                 "name": "filter16",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "joined_year",
-                      "expression": "`joined_year`"
+                      "name": "region",
+                      "expression": "`region`"
                     }
                   ],
                   "disaggregated": false
@@ -898,14 +987,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase year",
+                "title": "Sales region",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter16",
-                    "fieldName": "joined_year"
+                    "fieldName": "region"
                   }
                 ]
               }
@@ -913,7 +1002,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -925,11 +1014,11 @@
               {
                 "name": "filter17",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "membership",
-                      "expression": "`membership`"
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -940,14 +1029,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Loyalty card",
+                "title": "Product family",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter17",
-                    "fieldName": "membership"
+                    "fieldName": "family"
                   }
                 ]
               }
@@ -955,7 +1044,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -967,11 +1056,11 @@
               {
                 "name": "filter18",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "category",
+                      "expression": "`category`"
                     }
                   ],
                   "disaggregated": false
@@ -982,14 +1071,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Customer segment",
+                "title": "Product category",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter18",
-                    "fieldName": "segment"
+                    "fieldName": "category"
                   }
                 ]
               }
@@ -997,7 +1086,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1009,11 +1098,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Products returned",
+                      "expression": "measure(metric_products)"
                     }
                   ],
                   "disaggregated": false
@@ -1025,34 +1114,34 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Customers"
+                "title": "Products returned"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Customers",
+                  "fieldName": "Products returned",
                   "rowNumber": 0
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#D8F2EC",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#D8F2EC",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1062,11 +1151,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Repeat customers",
-                      "expression": "measure(metric_again)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     }
                   ],
                   "disaggregated": false
@@ -1078,34 +1167,42 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Repeat customers"
+                "title": "Return value"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Repeat customers",
-                  "rowNumber": 0
+                  "fieldName": "Return value",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E8E4FA",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E8E4FA",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1115,11 +1212,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "One-day buyers",
-                      "expression": "measure(metric_once)"
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
                     }
                   ],
                   "disaggregated": false
@@ -1131,34 +1228,42 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "One-day buyers"
+                "title": "Value per unit returned"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "One-day buyers",
-                  "rowNumber": 0
+                  "fieldName": "Value per returned unit",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FDEAD9",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FDEAD9",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1168,11 +1273,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Avg. shopping days",
-                      "expression": "measure(metric_freq)"
+                      "name": "Returns / net sales",
+                      "expression": "measure(metric_share)"
                     }
                   ],
                   "disaggregated": false
@@ -1184,14 +1289,14 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Avg. shopping days"
+                "title": "Returns / net sales"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Avg. shopping days",
+                  "fieldName": "Returns / net sales",
                   "rowNumber": 0,
                   "format": {
                     "type": "number-plain",
@@ -1199,26 +1304,27 @@
                       "type": "exact",
                       "places": 2
                     }
-                  }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#DDEBFA",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#DDEBFA",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1228,18 +1334,24 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "membership",
-                      "expression": "`membership`"
+                      "name": "category",
+                      "expression": "`category`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
                 }
               }
             ],
@@ -1248,38 +1360,50 @@
               "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "Customers by loyalty card"
+                "title": "Return value by category ($)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Customers",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
-                  "fieldName": "membership",
+                  "fieldName": "category",
                   "scale": {
                     "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Category"
+                },
+                "color": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Category"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1289,15 +1413,94 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     },
                     {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "category",
+                      "expression": "`category`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Unit return rate by category (%)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Unit return rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Unit return rate"
+                },
+                "y": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Category"
+                },
+                "color": {
+                  "fieldName": "category",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Category"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 6,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "mm26",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flows",
+                  "fields": [
+                    {
+                      "name": "Units returned",
+                      "expression": "measure(metric_returned)"
+                    },
+                    {
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -1309,93 +1512,34 @@
               "widgetType": "pie",
               "frame": {
                 "showTitle": true,
-                "title": "Shopping habits"
+                "title": "Returned units by family"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "angle": {
-                  "fieldName": "Customers",
+                  "fieldName": "Units returned",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Units returned"
                 },
                 "color": {
-                  "fieldName": "segment",
-                  "scale": {
-                    "type": "categorical"
-                  }
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 7,
-            "y": 9,
-            "width": 5,
-            "height": 8
-          }
-        },
-        {
-          "widget": {
-            "name": "mm26",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Repeat rate",
-                      "expression": "measure(metric_repeat)"
-                    },
-                    {
-                      "name": "membership",
-                      "expression": "`membership`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 3,
-              "widgetType": "bar",
-              "frame": {
-                "showTitle": true,
-                "title": "Repeat rate by card (%)"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "x": {
-                  "fieldName": "membership",
+                  "fieldName": "family",
                   "scale": {
                     "type": "categorical"
                   },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "Repeat rate",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1405,15 +1549,15 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Average LTV",
-                      "expression": "measure(metric_value)"
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
                     },
                     {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -1425,38 +1569,50 @@
               "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "Average LTV by segment ($)"
+                "title": "Value per returned unit ($)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Average LTV",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "segment",
+                  "fieldName": "family",
                   "scale": {
                     "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Product family"
+                },
+                "y": {
+                  "fieldName": "Value per returned unit",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Value per returned unit"
+                },
+                "color": {
+                  "fieldName": "family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Product family"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1468,7 +1624,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Segment guide**  •  Lapsed repeat buyers last shopped over 365 days before the latest sale. Other repeat buyers are frequent at five or more shopping days and active at two to four. Check group sizes before comparing rare cards."
+                    "**Metric notes**   ·   The source identifies products and stores. It does not record why a customer returned an item."
                   ],
                   "fields": []
                 }
@@ -1477,9 +1633,9 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 18,
             "width": 12,
-            "height": 3
+            "height": 2
           }
         }
       ],
@@ -1488,7 +1644,7 @@
     },
     {
       "name": "p3",
-      "displayName": "Cohorts & Retention",
+      "displayName": "Regions & Stores",
       "layout": [
         {
           "widget": {
@@ -1499,10 +1655,20 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "### MAVEN MARKET   /   CUSTOMER ANALYTICS     •     03 / 04\n# How soon do buyers return?\nEach cohort starts in the month of the first purchase. The 90-day and 365-day rates include only customers with the full follow-up period."
+                    "## Where are returns concentrated?\nChoose a region to compare stores. Check both the value of returns and the share of units returned."
                   ],
                   "fields": []
                 }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
               }
             }
           },
@@ -1510,7 +1676,7 @@
             "x": 0,
             "y": 0,
             "width": 12,
-            "height": 4
+            "height": 2
           }
         },
         {
@@ -1520,11 +1686,11 @@
               {
                 "name": "filter29",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "first_region",
-                      "expression": "`first_region`"
+                      "name": "sale_year",
+                      "expression": "`sale_year`"
                     }
                   ],
                   "disaggregated": false
@@ -1535,14 +1701,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase region",
+                "title": "Year",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter29",
-                    "fieldName": "first_region"
+                    "fieldName": "sale_year"
                   }
                 ]
               }
@@ -1550,7 +1716,7 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1562,11 +1728,11 @@
               {
                 "name": "filter30",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "joined_year",
-                      "expression": "`joined_year`"
+                      "name": "region",
+                      "expression": "`region`"
                     }
                   ],
                   "disaggregated": false
@@ -1577,14 +1743,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "First purchase year",
+                "title": "Sales region",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter30",
-                    "fieldName": "joined_year"
+                    "fieldName": "region"
                   }
                 ]
               }
@@ -1592,7 +1758,7 @@
           },
           "position": {
             "x": 3,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1604,11 +1770,11 @@
               {
                 "name": "filter31",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "membership",
-                      "expression": "`membership`"
+                      "name": "family",
+                      "expression": "`family`"
                     }
                   ],
                   "disaggregated": false
@@ -1619,14 +1785,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Loyalty card",
+                "title": "Product family",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter31",
-                    "fieldName": "membership"
+                    "fieldName": "family"
                   }
                 ]
               }
@@ -1634,7 +1800,7 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1646,11 +1812,11 @@
               {
                 "name": "filter32",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "category",
+                      "expression": "`category`"
                     }
                   ],
                   "disaggregated": false
@@ -1661,14 +1827,14 @@
               "widgetType": "filter-multi-select",
               "version": 2,
               "frame": {
-                "title": "Customer segment",
+                "title": "Product category",
                 "showTitle": true
               },
               "encodings": {
                 "fields": [
                   {
                     "queryName": "filter32",
-                    "fieldName": "segment"
+                    "fieldName": "category"
                   }
                 ]
               }
@@ -1676,7 +1842,7 @@
           },
           "position": {
             "x": 9,
-            "y": 4,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1688,11 +1854,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Repeat customers",
-                      "expression": "measure(metric_again)"
+                      "name": "Stores with returns",
+                      "expression": "measure(metric_stores)"
                     }
                   ],
                   "disaggregated": false
@@ -1704,34 +1870,34 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Repeat customers"
+                "title": "Stores with returns"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Repeat customers",
+                  "fieldName": "Stores with returns",
                   "rowNumber": 0
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#D8F2EC",
-                "dark": "#182A43"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               },
               "widgetBorderColor": {
-                "light": "#D8F2EC",
-                "dark": "#30445F"
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1741,11 +1907,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "90-day return rate",
-                      "expression": "measure(metric_qtr)"
+                      "name": "Return lines",
+                      "expression": "measure(metric_lines)"
                     }
                   ],
                   "disaggregated": false
@@ -1757,42 +1923,34 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "90-day return rate"
+                "title": "Return lines"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "90-day return rate",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 1
-                    }
-                  },
-                  "formatTemplate": "{{ @formatted }}%"
+                  "fieldName": "Return lines",
+                  "rowNumber": 0
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#E8E4FA",
-                "dark": "#182A43"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               },
               "widgetBorderColor": {
-                "light": "#E8E4FA",
-                "dark": "#30445F"
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
               }
             }
           },
           "position": {
             "x": 3,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1802,11 +1960,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "365-day return rate",
-                      "expression": "measure(metric_yr)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     }
                   ],
                   "disaggregated": false
@@ -1818,20 +1976,20 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "365-day return rate"
+                "title": "Unit return rate"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "365-day return rate",
+                  "fieldName": "Unit return rate",
                   "rowNumber": 0,
                   "format": {
                     "type": "number-plain",
                     "decimalPlaces": {
                       "type": "exact",
-                      "places": 1
+                      "places": 2
                     }
                   },
                   "formatTemplate": "{{ @formatted }}%"
@@ -1840,20 +1998,20 @@
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#FDEAD9",
-                "dark": "#182A43"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               },
               "widgetBorderColor": {
-                "light": "#FDEAD9",
-                "dark": "#30445F"
+                "light": "#EDE7FF",
+                "dark": "#302953"
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1863,11 +2021,11 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Median days to return",
-                      "expression": "measure(metric_wait)"
+                      "name": "Value per returned unit",
+                      "expression": "measure(metric_per)"
                     }
                   ],
                   "disaggregated": false
@@ -1879,34 +2037,42 @@
               "widgetType": "counter",
               "frame": {
                 "showTitle": true,
-                "title": "Median days to return"
+                "title": "Value per unit returned"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "value": {
-                  "fieldName": "Median days to return",
-                  "rowNumber": 0
+                  "fieldName": "Value per returned unit",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               }
             },
             "specExtensions": {
               "widgetBackgroundColor": {
-                "light": "#DDEBFA",
-                "dark": "#182A43"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               },
               "widgetBorderColor": {
-                "light": "#DDEBFA",
-                "dark": "#30445F"
+                "light": "#FFECD6",
+                "dark": "#432F21"
               }
             }
           },
           "position": {
             "x": 9,
-            "y": 6,
+            "y": 4,
             "width": 3,
-            "height": 3
+            "height": 2
           }
         },
         {
@@ -1916,58 +2082,76 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "90-day return rate",
-                      "expression": "measure(metric_qtr)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     },
                     {
-                      "name": "cohort",
-                      "expression": "`cohort`"
+                      "name": "region",
+                      "expression": "`region`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
                 }
               }
             ],
             "spec": {
               "version": 3,
-              "widgetType": "line",
+              "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "Second purchase within 90 days by cohort (%)"
+                "title": "Unit return rate by region (%)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "cohort",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "90-day return rate",
+                  "fieldName": "Unit return rate",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
+                },
+                "y": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Sales region"
+                },
+                "color": {
+                  "fieldName": "region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "legend": {
+                    "hide": true
+                  },
+                  "displayName": "Sales region"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 6,
             "width": 7,
-            "height": 8
+            "height": 6
           }
         },
         {
@@ -1977,724 +2161,15 @@
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "return_band",
-                      "expression": "`return_band`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 3,
-              "widgetType": "bar",
-              "frame": {
-                "showTitle": true,
-                "title": "Time to second shopping day"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "x": {
-                  "fieldName": "Customers",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "return_band",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 7,
-            "y": 9,
-            "width": 5,
-            "height": 8
-          }
-        },
-        {
-          "widget": {
-            "name": "mm40",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "365-day return rate",
-                      "expression": "measure(metric_yr)"
-                    },
-                    {
-                      "name": "cohort",
-                      "expression": "`cohort`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 3,
-              "widgetType": "line",
-              "frame": {
-                "showTitle": true,
-                "title": "Second purchase within a year by cohort (%)"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "x": {
-                  "fieldName": "cohort",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "365-day return rate",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 17,
-            "width": 6,
-            "height": 8
-          }
-        },
-        {
-          "widget": {
-            "name": "mm41",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "90-day return rate",
-                      "expression": "measure(metric_qtr)"
-                    },
-                    {
-                      "name": "first_region",
-                      "expression": "`first_region`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 3,
-              "widgetType": "bar",
-              "frame": {
-                "showTitle": true,
-                "title": "90-day return rate by first region (%)"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "x": {
-                  "fieldName": "90-day return rate",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "first_region",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 6,
-            "y": 17,
-            "width": 6,
-            "height": 8
-          }
-        },
-        {
-          "widget": {
-            "name": "mm42",
-            "spec": {
-              "widgetType": "text",
-              "version": 1,
-              "encodings": {
-                "text": {
-                  "lines": [
-                    "**Reading the curves**  •  Follow-up ends on the last observed sale date. A gap means no eligible customers. Median days to return includes only customers who came back on a later date."
-                  ],
-                  "fields": []
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 25,
-            "width": 12,
-            "height": 3
-          }
-        }
-      ],
-      "pageType": "PAGE_TYPE_CANVAS",
-      "layoutVersion": "GRID_V1"
-    },
-    {
-      "name": "p4",
-      "displayName": "Lifetime Value",
-      "layout": [
-        {
-          "widget": {
-            "name": "mm43",
-            "spec": {
-              "widgetType": "text",
-              "version": 1,
-              "encodings": {
-                "text": {
-                  "lines": [
-                    "### MAVEN MARKET   /   CUSTOMER ANALYTICS     •     04 / 04\n# Where does customer value come from?\nCompare total contribution with typical spend. LTV includes all observed POS purchases and excludes forecasts."
-                  ],
-                  "fields": []
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 0,
-            "width": 12,
-            "height": 4
-          }
-        },
-        {
-          "widget": {
-            "name": "mm44",
-            "queries": [
-              {
-                "name": "filter43",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "first_region",
-                      "expression": "`first_region`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "widgetType": "filter-multi-select",
-              "version": 2,
-              "frame": {
-                "title": "First purchase region",
-                "showTitle": true
-              },
-              "encodings": {
-                "fields": [
-                  {
-                    "queryName": "filter43",
-                    "fieldName": "first_region"
-                  }
-                ]
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 4,
-            "width": 3,
-            "height": 2
-          }
-        },
-        {
-          "widget": {
-            "name": "mm45",
-            "queries": [
-              {
-                "name": "filter44",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "joined_year",
-                      "expression": "`joined_year`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "widgetType": "filter-multi-select",
-              "version": 2,
-              "frame": {
-                "title": "First purchase year",
-                "showTitle": true
-              },
-              "encodings": {
-                "fields": [
-                  {
-                    "queryName": "filter44",
-                    "fieldName": "joined_year"
-                  }
-                ]
-              }
-            }
-          },
-          "position": {
-            "x": 3,
-            "y": 4,
-            "width": 3,
-            "height": 2
-          }
-        },
-        {
-          "widget": {
-            "name": "mm46",
-            "queries": [
-              {
-                "name": "filter45",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "membership",
-                      "expression": "`membership`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "widgetType": "filter-multi-select",
-              "version": 2,
-              "frame": {
-                "title": "Loyalty card",
-                "showTitle": true
-              },
-              "encodings": {
-                "fields": [
-                  {
-                    "queryName": "filter45",
-                    "fieldName": "membership"
-                  }
-                ]
-              }
-            }
-          },
-          "position": {
-            "x": 6,
-            "y": 4,
-            "width": 3,
-            "height": 2
-          }
-        },
-        {
-          "widget": {
-            "name": "mm47",
-            "queries": [
-              {
-                "name": "filter46",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "segment",
-                      "expression": "`segment`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "widgetType": "filter-multi-select",
-              "version": 2,
-              "frame": {
-                "title": "Customer segment",
-                "showTitle": true
-              },
-              "encodings": {
-                "fields": [
-                  {
-                    "queryName": "filter46",
-                    "fieldName": "segment"
-                  }
-                ]
-              }
-            }
-          },
-          "position": {
-            "x": 9,
-            "y": 4,
-            "width": 3,
-            "height": 2
-          }
-        },
-        {
-          "widget": {
-            "name": "mm48",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Net sales",
-                      "expression": "measure(metric_sales)"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 2,
-              "widgetType": "counter",
-              "frame": {
-                "showTitle": true,
-                "title": "Net sales"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "value": {
-                  "fieldName": "Net sales",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  },
-                  "formatTemplate": "$ {{ @formatted }}"
-                }
-              }
-            },
-            "specExtensions": {
-              "widgetBackgroundColor": {
-                "light": "#D8F2EC",
-                "dark": "#182A43"
-              },
-              "widgetBorderColor": {
-                "light": "#D8F2EC",
-                "dark": "#30445F"
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 6,
-            "width": 3,
-            "height": 3
-          }
-        },
-        {
-          "widget": {
-            "name": "mm49",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Median LTV",
-                      "expression": "measure(metric_med)"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 2,
-              "widgetType": "counter",
-              "frame": {
-                "showTitle": true,
-                "title": "Median LTV"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "value": {
-                  "fieldName": "Median LTV",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  },
-                  "formatTemplate": "$ {{ @formatted }}"
-                }
-              }
-            },
-            "specExtensions": {
-              "widgetBackgroundColor": {
-                "light": "#E8E4FA",
-                "dark": "#182A43"
-              },
-              "widgetBorderColor": {
-                "light": "#E8E4FA",
-                "dark": "#30445F"
-              }
-            }
-          },
-          "position": {
-            "x": 3,
-            "y": 6,
-            "width": 3,
-            "height": 3
-          }
-        },
-        {
-          "widget": {
-            "name": "mm50",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Est. average basket",
-                      "expression": "measure(metric_basket)"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 2,
-              "widgetType": "counter",
-              "frame": {
-                "showTitle": true,
-                "title": "Est. average basket"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "value": {
-                  "fieldName": "Est. average basket",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  },
-                  "formatTemplate": "$ {{ @formatted }}"
-                }
-              }
-            },
-            "specExtensions": {
-              "widgetBackgroundColor": {
-                "light": "#FDEAD9",
-                "dark": "#182A43"
-              },
-              "widgetBorderColor": {
-                "light": "#FDEAD9",
-                "dark": "#30445F"
-              }
-            }
-          },
-          "position": {
-            "x": 6,
-            "y": 6,
-            "width": 3,
-            "height": 3
-          }
-        },
-        {
-          "widget": {
-            "name": "mm51",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Units per basket",
-                      "expression": "measure(metric_units)"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 2,
-              "widgetType": "counter",
-              "frame": {
-                "showTitle": true,
-                "title": "Units per basket"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "value": {
-                  "fieldName": "Units per basket",
-                  "rowNumber": 0,
-                  "format": {
-                    "type": "number-plain",
-                    "decimalPlaces": {
-                      "type": "exact",
-                      "places": 2
-                    }
-                  }
-                }
-              }
-            },
-            "specExtensions": {
-              "widgetBackgroundColor": {
-                "light": "#DDEBFA",
-                "dark": "#182A43"
-              },
-              "widgetBorderColor": {
-                "light": "#DDEBFA",
-                "dark": "#30445F"
-              }
-            }
-          },
-          "position": {
-            "x": 9,
-            "y": 6,
-            "width": 3,
-            "height": 3
-          }
-        },
-        {
-          "widget": {
-            "name": "mm52",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Customers",
-                      "expression": "measure(metric_buyers)"
-                    },
-                    {
-                      "name": "value_band",
-                      "expression": "`value_band`"
-                    }
-                  ],
-                  "disaggregated": false
-                }
-              }
-            ],
-            "spec": {
-              "version": 3,
-              "widgetType": "bar",
-              "frame": {
-                "showTitle": true,
-                "title": "Customers by lifetime spend ($)"
-              },
-              "data": {
-                "queryName": "main_query"
-              },
-              "encodings": {
-                "x": {
-                  "fieldName": "value_band",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "Customers",
-                  "scale": {
-                    "type": "quantitative"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                }
-              }
-            }
-          },
-          "position": {
-            "x": 0,
-            "y": 9,
-            "width": 7,
-            "height": 8
-          }
-        },
-        {
-          "widget": {
-            "name": "mm53",
-            "queries": [
-              {
-                "name": "main_query",
-                "query": {
-                  "datasetName": "buyers",
-                  "fields": [
-                    {
-                      "name": "Net sales",
-                      "expression": "measure(metric_sales)"
-                    },
-                    {
-                      "name": "segment",
-                      "expression": "`segment`"
+                      "name": "store_format",
+                      "expression": "`store_format`"
                     }
                   ],
                   "disaggregated": false
@@ -2706,53 +2181,61 @@
               "widgetType": "pie",
               "frame": {
                 "showTitle": true,
-                "title": "Share of sales by segment"
+                "title": "Return value by store format"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "angle": {
-                  "fieldName": "Net sales",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "color": {
-                  "fieldName": "segment",
+                  "fieldName": "store_format",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Store format"
                 }
               }
             }
           },
           "position": {
             "x": 7,
-            "y": 9,
+            "y": 6,
             "width": 5,
-            "height": 8
+            "height": 6
           }
         },
         {
           "widget": {
-            "name": "mm54",
+            "name": "mm40",
             "queries": [
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Average LTV",
-                      "expression": "measure(metric_value)"
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
                     },
                     {
-                      "name": "first_region",
-                      "expression": "`first_region`"
+                      "name": "store",
+                      "expression": "`store`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
                 }
               }
             ],
@@ -2761,59 +2244,67 @@
               "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "Average LTV by first region ($)"
+                "title": "Store ranking by return value ($)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "Average LTV",
+                  "fieldName": "Return value",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Return value"
                 },
                 "y": {
-                  "fieldName": "first_region",
+                  "fieldName": "store",
                   "scale": {
                     "type": "categorical"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Store"
                 }
               }
             }
           },
           "position": {
             "x": 0,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 10
           }
         },
         {
           "widget": {
-            "name": "mm55",
+            "name": "mm41",
             "queries": [
               {
                 "name": "main_query",
                 "query": {
-                  "datasetName": "buyers",
+                  "datasetName": "flows",
                   "fields": [
                     {
-                      "name": "Est. average basket",
-                      "expression": "measure(metric_basket)"
+                      "name": "Unit return rate",
+                      "expression": "measure(metric_rate)"
                     },
                     {
-                      "name": "frequency_band",
-                      "expression": "`frequency_band`"
+                      "name": "store",
+                      "expression": "`store`"
                     }
                   ],
-                  "disaggregated": false
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_rate)"
+                    }
+                  ]
                 }
               }
             ],
@@ -2822,50 +2313,52 @@
               "widgetType": "bar",
               "frame": {
                 "showTitle": true,
-                "title": "Estimated basket value by shopping frequency ($)"
+                "title": "Store ranking by unit return rate (%)"
               },
               "data": {
                 "queryName": "main_query"
               },
               "encodings": {
                 "x": {
-                  "fieldName": "frequency_band",
-                  "scale": {
-                    "type": "categorical"
-                  },
-                  "axis": {
-                    "hideTitle": true
-                  }
-                },
-                "y": {
-                  "fieldName": "Est. average basket",
+                  "fieldName": "Unit return rate",
                   "scale": {
                     "type": "quantitative"
                   },
                   "axis": {
                     "hideTitle": true
-                  }
+                  },
+                  "displayName": "Unit return rate"
+                },
+                "y": {
+                  "fieldName": "store",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Store"
                 }
               }
             }
           },
           "position": {
             "x": 6,
-            "y": 17,
+            "y": 12,
             "width": 6,
-            "height": 8
+            "height": 10
           }
         },
         {
           "widget": {
-            "name": "mm56",
+            "name": "mm42",
             "spec": {
               "widgetType": "text",
               "version": 1,
               "encodings": {
                 "text": {
                   "lines": [
-                    "**Basket method**  •  Net sales divided by estimated baskets. The source has no receipt ID, so purchases at the same store on the same day by one customer count as one basket. Older cohorts have had longer to accumulate spend."
+                    "**Metric notes**   ·   One return line can include several units. With no units sold, the rate displays 0%. Check sales volume before comparing stores."
                   ],
                   "fields": []
                 }
@@ -2874,9 +2367,542 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 22,
             "width": 12,
-            "height": 3
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "p4",
+      "displayName": "Product Pareto",
+      "layout": [
+        {
+          "widget": {
+            "name": "mm43",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Which products account for 80% of return value?\nRankings cover all available dates and visible regions. Earlier page filters do not apply."
+                  ],
+                  "fields": []
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E8E7FF",
+                "dark": "#242243"
+              },
+              "widgetBorderColor": {
+                "light": "#DDD9FF",
+                "dark": "#393465"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm44",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Products returned",
+                      "expression": "measure(metric_products)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Products returned"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Products returned",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm45",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Products to reach 80%",
+                      "expression": "measure(metric_core)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Products to reach 80%"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Products to reach 80%",
+                  "rowNumber": 0
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm46",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Top 10 share",
+                      "expression": "measure(metric_top)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Top 10 share"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Top 10 share",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm47",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Highest product value",
+                      "expression": "measure(metric_peak)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": "Top product returns ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "Highest product value",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
+                }
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm48",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "Cumulative share",
+                      "expression": "measure(metric_cum)"
+                    },
+                    {
+                      "name": "place",
+                      "expression": "`place`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`place`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "showTitle": true,
+                "title": "Cumulative return value (%) by product rank"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "place",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Product rank"
+                },
+                "y": {
+                  "fieldName": "Cumulative share",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Cumulative share"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm49",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "leaders",
+                  "fields": [
+                    {
+                      "name": "Return value",
+                      "expression": "measure(metric_amount)"
+                    },
+                    {
+                      "name": "label",
+                      "expression": "`label`"
+                    }
+                  ],
+                  "disaggregated": false,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "measure(metric_amount)"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "showTitle": true,
+                "title": "Top 10 products by return value ($)"
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "Return value",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Return value"
+                },
+                "y": {
+                  "fieldName": "label",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Product"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "mm50",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "**Metric notes**   ·   The count includes the product that takes cumulative value to 80% or higher. Product IDs separate items with similar names."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 22,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "mm51",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ranking",
+                  "fields": [
+                    {
+                      "name": "place",
+                      "expression": "`place`"
+                    },
+                    {
+                      "name": "product",
+                      "expression": "`product`"
+                    },
+                    {
+                      "name": "product_id",
+                      "expression": "`product_id`"
+                    },
+                    {
+                      "name": "category",
+                      "expression": "`category`"
+                    },
+                    {
+                      "name": "returned",
+                      "expression": "`returned`"
+                    },
+                    {
+                      "name": "amount",
+                      "expression": "`amount`"
+                    },
+                    {
+                      "name": "cumulative",
+                      "expression": "ROUND(`cumulative`,2)"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "ASC",
+                      "expression": "`place`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Product ranking · all returned products",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "place",
+                    "displayName": "Rank",
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "product",
+                    "displayName": "Product",
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "product_id",
+                    "displayName": "ID",
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "category",
+                    "displayName": "Category",
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "returned",
+                    "displayName": "Units",
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "amount",
+                    "displayName": "Return value ($)",
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "cumulative",
+                    "displayName": "Cumulative (%)",
+                    "order": 6
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 10
           }
         }
       ],
@@ -2887,35 +2913,38 @@
   "uiSettings": {
     "theme": {
       "canvasBackgroundColor": {
-        "light": "#EFF4F6",
-        "dark": "#0B1220"
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
       },
       "widgetBackgroundColor": {
         "light": "#FFFFFF",
-        "dark": "#131F32"
+        "dark": "#132139"
       },
       "widgetBorderColor": {
-        "light": "#DCE5F2",
-        "dark": "#263750"
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
       },
       "selectionColor": {
-        "light": "#136C80",
-        "dark": "#8EA7FF"
+        "light": "#6650C5",
+        "dark": "#82C5FF"
       },
       "visualizationColors": [
-        "#136C80",
-        "#F19C56",
-        "#6754BC",
-        "#19A78B",
-        "#DE6278",
-        "#5B90DC",
-        "#D3AA42"
+        "#6650C5",
+        "#02887F",
+        "#DB7542",
+        "#C24668",
+        "#408CC0",
+        "#AD8525",
+        "#8D67B6",
+        "#489865",
+        "#556A91",
+        "#B9578D"
       ],
       "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
-      "widgetPadding": 16,
-      "widgetMargin": 12,
+      "widgetPadding": 12,
+      "widgetMargin": 10,
       "widgetCornerRadius": 12,
-      "widgetShadow": 4,
+      "widgetShadow": 2,
       "fontSettings": {
         "base": {
           "fontFamily": "Inter"
@@ -2926,51 +2955,19 @@
       },
       "visualizationColorMappings": [
         {
-          "value": "Gold",
-          "color": "#E6AC38"
+          "value": "Food",
+          "color": "#5848CE"
         },
         {
-          "value": "Silver",
-          "color": "#7994AC"
+          "value": "Drink",
+          "color": "#00A591"
         },
         {
-          "value": "Bronze",
-          "color": "#C57A50"
-        },
-        {
-          "value": "Normal",
-          "color": "#146A80"
-        },
-        {
-          "value": "Active repeat",
-          "color": "#159C87"
-        },
-        {
-          "value": "Lapsed repeat",
-          "color": "#E38151"
-        },
-        {
-          "value": "Frequent",
-          "color": "#6254B9"
-        },
-        {
-          "value": "One visit day",
-          "color": "#427FA7"
-        },
-        {
-          "value": "Golden",
-          "color": "#D7A037"
-        },
-        {
-          "value": "Diamond",
-          "color": "#49AECC"
-        },
-        {
-          "value": "Platinum",
-          "color": "#7353B2"
+          "value": "Non-Consumable",
+          "color": "#FF765C"
         }
       ]
     },
-    "applyModeEnabled": true
+    "applyModeEnabled": false
   }
 }

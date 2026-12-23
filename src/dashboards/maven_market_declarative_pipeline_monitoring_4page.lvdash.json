@@ -1,0 +1,3616 @@
+{
+  "datasets": [
+    {
+      "name": "ds_pipe_updates",
+      "displayName": "Declarative Pipeline Update Runs & Throughput (ops_pipeline_runs)",
+      "columns": [
+        {
+          "displayName": "Total Pipeline Updates",
+          "expression": "COUNT(DISTINCT `update_id`)"
+        },
+        {
+          "displayName": "Update Success Rate Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'COMPLETED' THEN 1 ELSE 0 END) / NULLIF(SUM(CASE WHEN `normalized_status` IN ('COMPLETED', 'FAILED', 'CANCELED') THEN 1 ELSE 0 END), 0), 1.0)"
+        },
+        {
+          "displayName": "Failed Updates Count",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` = 'FAILED' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Active Running Updates",
+          "expression": "COALESCE(SUM(CASE WHEN `normalized_status` IN ('RUNNING', 'PENDING / INITIALIZING') THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Updates With Incident Errors",
+          "expression": "COALESCE(SUM(`has_error_flag`), 0)"
+        },
+        {
+          "displayName": "Avg Update Duration Sec",
+          "expression": "COALESCE(AVG(`duration_sec`), 0.0)"
+        },
+        {
+          "displayName": "Total Flow Output Rows",
+          "expression": "COALESCE(SUM(`total_output_rows`), 0)"
+        },
+        {
+          "displayName": "Avg Throughput Rows Per Sec",
+          "expression": "COALESCE(SUM(`total_output_rows`) / NULLIF(SUM(CASE WHEN `duration_sec` > 0 THEN `duration_sec` ELSE NULL END), 0), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  current_user() AS viewer_identity,\n",
+        "  COALESCE(p.env, 'dev') AS env,\n",
+        "  COALESCE(p.pipeline_name, 'ldp_maven_medallion') AS pipeline_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(COALESCE(p.pipeline_name, '')) LIKE '%stream%' THEN 'STREAMING'\n",
+        "    ELSE 'BATCH'\n",
+        "  END AS pipeline_mode,\n",
+        "  p.update_id,\n",
+        "  p.started_at,\n",
+        "  p.ended_at,\n",
+        "  DATE_TRUNC('HOUR', p.started_at) AS started_hour,\n",
+        "  CAST(p.started_at AS DATE) AS event_date,\n",
+        "  COALESCE(p.latest_state, p.run_status, 'UNKNOWN') AS latest_state,\n",
+        "  CASE\n",
+        "    WHEN p.started_at IS NULL THEN 'NOT_YET_STARTED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' THEN 'COMPLETED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN 'FAILED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) IN ('CANCELED', 'CANCELLED') THEN 'CANCELED'\n",
+        "    WHEN UPPER(COALESCE(p.latest_state, '')) IN ('QUEUED', 'CREATED', 'WAITING_FOR_RESOURCES', 'INITIALIZING', 'SETTING_UP_TABLES') THEN 'PENDING / INITIALIZING'\n",
+        "    ELSE 'RUNNING'\n",
+        "  END AS normalized_status,\n",
+        "  CAST(COALESCE(p.duration_sec, 0) AS DOUBLE) AS duration_sec,\n",
+        "  COALESCE(p.total_output_rows, 0) AS total_output_rows,\n",
+        "  ROUND(\n",
+        "    CAST(COALESCE(p.total_output_rows, 0) AS DOUBLE) / NULLIF(CAST(GREATEST(COALESCE(p.duration_sec, 0), 1) AS DOUBLE), 0.0),\n",
+        "    2\n",
+        "  ) AS throughput_rows_per_sec,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' THEN p.ended_at\n",
+        "    ELSE NULL\n",
+        "  END AS successful_ended_at,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN p.ended_at\n",
+        "    ELSE NULL\n",
+        "  END AS failed_at,\n",
+        "  CASE\n",
+        "    WHEN p.error_message IS NOT NULL OR UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN 1\n",
+        "    ELSE 0\n",
+        "  END AS has_error_flag,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' AND p.error_message IS NULL THEN 'HEALTHY_UPDATE'\n",
+        "    WHEN UPPER(COALESCE(p.error_message, '')) RLIKE 'EXPECTATION|QUALITY|FAIL' THEN 'CRITICAL_EXPECTATION_FAILURE'\n",
+        "    WHEN UPPER(COALESCE(p.error_message, '')) RLIKE 'SCHEMA|UNKNOWNFIELD|CAST|TYPE' THEN 'SCHEMA_EVOLUTION_OR_TYPE_ERROR'\n",
+        "    WHEN UPPER(COALESCE(p.error_message, '')) RLIKE 'PERMISSION|DENIED|CREDENTIAL|AUTH' THEN 'GOVERNANCE_OR_AUTH_ERROR'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN 'PIPELINE_RUNTIME_FAILURE'\n",
+        "    WHEN p.error_message IS NOT NULL THEN 'RECOVERED_TRANSIENT_ERROR'\n",
+        "    ELSE 'IN_PROGRESS_OR_CANCELED'\n",
+        "  END AS incident_classification,\n",
+        "  COALESCE(LEFT(p.error_message, 320), 'Clean execution - no error emitted') AS error_detail\n",
+        "FROM maven_dev.operations.ops_pipeline_runs p\n",
+        "ORDER BY p.started_at DESC\n"
+      ]
+    },
+    {
+      "name": "ds_pipe_flow_expectations",
+      "displayName": "Flow Progress & Expectation Breakdown (ops_dq_rule_results + ops_pipeline_runs)",
+      "columns": [
+        {
+          "displayName": "Expectation Pass Rate Ratio",
+          "expression": "COALESCE(SUM(`passed_records`) / NULLIF(SUM(`total_records`), 0), 1.0)"
+        },
+        {
+          "displayName": "Expectation Failure Rate Ratio",
+          "expression": "COALESCE(SUM(`failed_records`) / NULLIF(SUM(`total_records`), 0), 0.0)"
+        },
+        {
+          "displayName": "Total Flow Records Checked",
+          "expression": "COALESCE(SUM(`total_records`), 0)"
+        },
+        {
+          "displayName": "Quality Failure Evaluations",
+          "expression": "COALESCE(SUM(`failed_records`), 0)"
+        },
+        {
+          "displayName": "Passed Flow Evaluations",
+          "expression": "COALESCE(SUM(`passed_records`), 0)"
+        },
+        {
+          "displayName": "Distinct Monitored Flows",
+          "expression": "COUNT(DISTINCT `flow_dataset`)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(r.env, 'dev') AS env,\n",
+        "  COALESCE(r.pipeline_name, 'ldp_maven_medallion') AS pipeline_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(COALESCE(r.pipeline_name, '')) LIKE '%stream%' THEN 'STREAMING'\n",
+        "    ELSE 'BATCH'\n",
+        "  END AS pipeline_mode,\n",
+        "  COALESCE(r.update_id, 'unknown_update') AS update_id,\n",
+        "  r.event_timestamp,\n",
+        "  CAST(r.event_timestamp AS DATE) AS event_date,\n",
+        "  COALESCE(ELEMENT_AT(SPLIT(r.dataset_name, '\\\\.'), -1), r.dataset_name, 'unknown_flow') AS flow_dataset,\n",
+        "  CASE\n",
+        "    WHEN LOWER(COALESCE(r.dataset_name, '')) LIKE '%brz_%' OR LOWER(COALESCE(r.dataset_name, '')) LIKE 'bronze%' THEN 'BRONZE'\n",
+        "    WHEN LOWER(COALESCE(r.dataset_name, '')) RLIKE 'gold|dim_|fact_' THEN 'GOLD'\n",
+        "    ELSE 'SILVER'\n",
+        "  END AS layer,\n",
+        "  COALESCE(r.expectation_name, 'unknown_expectation') AS expectation_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(r.expectation_name) IN ('valid_region_id', 'valid_store_id', 'valid_calendar_date', 'valid_promotion_id', 'valid_product_family')\n",
+        "      THEN 'FAIL_UPDATE (@dp.expect_or_fail)'\n",
+        "    WHEN LOWER(r.expectation_name) RLIKE 'warn|reasonable|consistent|discount|positive_gross|reconciled|non_zero|non_negative|valid_sales_region|valid_product_prices'\n",
+        "      THEN 'WARN_AND_LOG (@dp.expect)'\n",
+        "    ELSE 'DROP_TO_QUARANTINE (@dp.expect_or_drop)'\n",
+        "  END AS severity,\n",
+        "  COALESCE(r.passed_records, 0) AS passed_records,\n",
+        "  COALESCE(r.failed_records, 0) AS failed_records,\n",
+        "  COALESCE(r.total_records, COALESCE(r.passed_records, 0) + COALESCE(r.failed_records, 0)) AS total_records,\n",
+        "  CASE\n",
+        "    WHEN p.started_at IS NULL AND p.update_id IS NULL THEN 'COMPLETED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'COMPLETED' THEN 'COMPLETED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) = 'FAILED' THEN 'FAILED'\n",
+        "    WHEN UPPER(COALESCE(p.run_status, p.latest_state, '')) IN ('CANCELED', 'CANCELLED') THEN 'CANCELED'\n",
+        "    ELSE 'RUNNING'\n",
+        "  END AS normalized_status,\n",
+        "  ROUND(\n",
+        "    CAST(COALESCE(r.total_records, 0) AS DOUBLE) / NULLIF(CAST(GREATEST(COALESCE(p.duration_sec, 0), 1) AS DOUBLE), 0.0),\n",
+        "    2\n",
+        "  ) AS est_flow_rows_per_sec,\n",
+        "  CASE\n",
+        "    WHEN COALESCE((CAST(r.passed_records AS DOUBLE) / NULLIF(CAST(r.total_records AS DOUBLE), 0.0)) * 100.0, 100.0) < 99.0\n",
+        "      THEN 'BREACHED (< 99%)'\n",
+        "    ELSE 'COMPLIANT (>= 99%)'\n",
+        "  END AS quality_slo_state\n",
+        "FROM maven_dev.operations.ops_dq_rule_results r\n",
+        "LEFT JOIN maven_dev.operations.ops_pipeline_runs p\n",
+        "  ON r.env = p.env AND r.pipeline_name = p.pipeline_name AND r.update_id = p.update_id\n",
+        "ORDER BY r.event_timestamp DESC\n"
+      ]
+    },
+    {
+      "name": "ds_pipe_freshness_flows",
+      "displayName": "Pipeline Table Freshness & Latency SLOs (ops_data_freshness)",
+      "columns": [
+        {
+          "displayName": "Freshness Healthy Ratio",
+          "expression": "COALESCE(SUM(CASE WHEN `slo_status` = 'HEALTHY' THEN 1 ELSE 0 END) / NULLIF(COUNT(DISTINCT `table_name`), 0), 1.0)"
+        },
+        {
+          "displayName": "Freshness Breached Count",
+          "expression": "COALESCE(SUM(CASE WHEN `slo_status` != 'HEALTHY' THEN 1 ELSE 0 END), 0)"
+        },
+        {
+          "displayName": "Avg Streaming Latency Sec",
+          "expression": "COALESCE(AVG(`avg_latency_sec`), 0.0)"
+        },
+        {
+          "displayName": "Max Freshness Lag Min",
+          "expression": "COALESCE(MAX(`minutes_since_update`), 0.0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  COALESCE(f.env, 'dev') AS env,\n",
+        "  CASE\n",
+        "    WHEN LOWER(f.table_name) RLIKE 'kafka|online_orders|order_headers|inventory|realtime' THEN 'ldp_maven_streaming_medallion'\n",
+        "    ELSE 'ldp_maven_batch_medallion'\n",
+        "  END AS pipeline_name,\n",
+        "  CASE\n",
+        "    WHEN LOWER(f.table_name) RLIKE 'kafka|online_orders|order_headers|inventory|realtime' THEN 'STREAMING'\n",
+        "    ELSE 'BATCH'\n",
+        "  END AS pipeline_mode,\n",
+        "  UPPER(COALESCE(f.layer, 'silver')) AS layer,\n",
+        "  f.table_name,\n",
+        "  COALESCE(ELEMENT_AT(SPLIT(f.table_name, '\\\\.'), -1), f.table_name) AS table_short,\n",
+        "  COALESCE(f.row_count, 0) AS row_count,\n",
+        "  f.latest_record_ts,\n",
+        "  COALESCE(f.minutes_since_update, 0.0) AS minutes_since_update,\n",
+        "  f.avg_latency_sec,\n",
+        "  f.slo_target_min,\n",
+        "  COALESCE(f.slo_status, 'MISSING') AS slo_status,\n",
+        "  f.checked_at,\n",
+        "  CAST(f.checked_at AS DATE) AS event_date\n",
+        "FROM maven_dev.operations.ops_data_freshness f\n",
+        "ORDER BY f.layer, f.table_name\n"
+      ]
+    },
+    {
+      "name": "ds_pipe_quarantine_incidents",
+      "displayName": "Pipeline Quarantine Incidents (ops_quarantine_records - PII Scrubbed)",
+      "columns": [
+        {
+          "displayName": "Distinct Quarantined Rows",
+          "expression": "COUNT(DISTINCT `quarantine_id`)"
+        },
+        {
+          "displayName": "Pending Quarantine Incidents",
+          "expression": "COUNT(DISTINCT CASE WHEN `status` = 'PENDING' THEN `quarantine_id` END)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  q.quarantine_id,\n",
+        "  COALESCE(q.env, 'dev') AS env,\n",
+        "  CASE\n",
+        "    WHEN LOWER(COALESCE(q.pipeline_type, '')) = 'streaming' THEN 'ldp_maven_streaming_medallion'\n",
+        "    ELSE 'ldp_maven_batch_medallion'\n",
+        "  END AS pipeline_name,\n",
+        "  UPPER(COALESCE(q.pipeline_type, 'batch')) AS pipeline_mode,\n",
+        "  COALESCE(q.silver_table, 'unknown_quarantine_table') AS silver_table,\n",
+        "  COALESCE(q.source_table, 'unknown_bronze_source') AS source_table,\n",
+        "  COALESCE(q.quarantine_reason, 'UNKNOWN_VALIDATION_FAILURE') AS quarantine_reason,\n",
+        "  COALESCE(q.status, 'PENDING') AS status,\n",
+        "  q.quarantined_at,\n",
+        "  CAST(q.quarantined_at AS DATE) AS event_date\n",
+        "FROM maven_dev.operations.ops_quarantine_records q\n",
+        "ORDER BY q.quarantined_at DESC\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1_pipeline_exec_overview",
+      "displayName": "1. Executive Pipeline Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p1_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 1. Lakeflow Declarative Pipeline Monitoring \u2014 Executive Health & Throughput (M-98 / M-106 / M-139 / M-140)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Update Lifecycle Status, Success Rate, Duration Trends, Flow Output Rows, and Rows/Sec Throughput Across Batch & Streaming Pipelines"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_pipeline",
+            "queries": [
+              {
+                "name": "q_p1_filter_pipeline_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p1_filter_pipeline_0_ds_pipe_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_status",
+            "queries": [
+              {
+                "name": "q_p1_filter_status_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status",
+                    "queryName": "q_p1_filter_status_0_ds_pipe_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lifecycle Status (Completed / Running / Failed)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_filter_update_search",
+            "queries": [
+              {
+                "name": "q_p1_filter_update_search_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-text-entry",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID",
+                    "queryName": "q_p1_filter_update_search_0_ds_pipe_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update ID Search"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_updates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_upd",
+                  "displayName": "Total Updates",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Updates"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_succ_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_succ",
+                      "expression": "MEASURE(`Update Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_succ",
+                  "displayName": "Success Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update Success Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_failed_upd",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_fail",
+                      "expression": "MEASURE(`Failed Updates Count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fail",
+                  "displayName": "Failed Updates",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Failed Updates"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_avg_dur",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_dur",
+                      "expression": "MEASURE(`Avg Update Duration Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_dur",
+                  "displayName": "Avg Duration (s)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Duration (Sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_output_rows",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Flow Output Rows`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_rows",
+                  "displayName": "Rows Processed",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flow Output Rows"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_throughput",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_tput",
+                      "expression": "MEASURE(`Avg Throughput Rows Per Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_tput",
+                  "displayName": "Rows / Sec",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Throughput (Rows/Sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 4,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_update_status_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "started_hour",
+                      "expression": "`started_hour`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Flow Output Rows`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "started_hour",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Update Window (UTC)"
+                },
+                "y": {
+                  "fieldName": "m_upd",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Pipeline Updates"
+                },
+                "color": {
+                  "fieldName": "normalized_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Lifecycle Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Flow Output Rows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Update Trend by Lifecycle Status (M-140 / M-142)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_duration_throughput_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "m_dur",
+                      "expression": "MEASURE(`Avg Update Duration Sec`)"
+                    },
+                    {
+                      "name": "m_tput",
+                      "expression": "MEASURE(`Avg Throughput Rows Per Sec`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Flow Output Rows`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "started_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Update Start Time"
+                },
+                "y": {
+                  "fieldName": "m_dur",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Duration (Seconds)"
+                },
+                "color": {
+                  "fieldName": "pipeline_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pipeline"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_tput",
+                    "displayName": "Throughput (Rows/Sec)"
+                  },
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Output Rows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update Duration (Sec) & Throughput (Rows/Sec) Trend"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_throughput_by_pipeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    },
+                    {
+                      "name": "m_tput",
+                      "expression": "MEASURE(`Avg Throughput Rows Per Sec`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Flow Output Rows`)"
+                    },
+                    {
+                      "name": "m_succ",
+                      "expression": "MEASURE(`Update Success Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_tput",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Avg Throughput (Rows / Sec)"
+                },
+                "y": {
+                  "fieldName": "pipeline_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Declarative Pipeline"
+                },
+                "color": {
+                  "fieldName": "pipeline_mode",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Workload Mode"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Total Output Rows"
+                  },
+                  {
+                    "fieldName": "m_succ",
+                    "displayName": "Success Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Throughput (Rows/Sec) & Output Volume by Pipeline"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_table_pipeline_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    },
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    },
+                    {
+                      "name": "m_fail",
+                      "expression": "MEASURE(`Failed Updates Count`)"
+                    },
+                    {
+                      "name": "m_act",
+                      "expression": "MEASURE(`Active Running Updates`)"
+                    },
+                    {
+                      "name": "m_succ",
+                      "expression": "MEASURE(`Update Success Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_dur",
+                      "expression": "MEASURE(`Avg Update Duration Sec`)"
+                    },
+                    {
+                      "name": "m_rows",
+                      "expression": "MEASURE(`Total Flow Output Rows`)"
+                    },
+                    {
+                      "name": "m_tput",
+                      "expression": "MEASURE(`Avg Throughput Rows Per Sec`)"
+                    },
+                    {
+                      "name": "last_ok",
+                      "expression": "MAX(`successful_ended_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name"
+                  },
+                  {
+                    "fieldName": "pipeline_mode",
+                    "displayName": "Mode"
+                  },
+                  {
+                    "fieldName": "m_upd",
+                    "displayName": "Updates"
+                  },
+                  {
+                    "fieldName": "m_fail",
+                    "displayName": "Failed"
+                  },
+                  {
+                    "fieldName": "m_act",
+                    "displayName": "Running / Queued"
+                  },
+                  {
+                    "fieldName": "m_succ",
+                    "displayName": "Success Rate"
+                  },
+                  {
+                    "fieldName": "m_dur",
+                    "displayName": "Avg Duration (s)"
+                  },
+                  {
+                    "fieldName": "m_rows",
+                    "displayName": "Output Rows"
+                  },
+                  {
+                    "fieldName": "m_tput",
+                    "displayName": "Rows / Sec"
+                  },
+                  {
+                    "fieldName": "last_ok",
+                    "displayName": "Last Completed (UTC)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Health & Throughput Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p2_flow_progress_and_freshness",
+      "displayName": "2. Flow Progress & Freshness",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p2_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 2. Flow Progress, Dataset Throughput & Medallion Freshness SLOs (M-120 / M-139 / M-140)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Per-Table Flow Progress (Records Checked & Passed), Medallion Layer Staleness vs. SLO Targets, and Streaming Ingestion Latency"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_layer",
+            "queries": [
+              {
+                "name": "q_p2_filter_layer_0_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p2_filter_layer_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Medallion Layer",
+                    "queryName": "q_p2_filter_layer_0_ds_pipe_freshness_flows"
+                  },
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Medallion Layer",
+                    "queryName": "q_p2_filter_layer_1_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Medallion Layer"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_flow_dataset",
+            "queries": [
+              {
+                "name": "q_p2_filter_flow_dataset_0_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "flow_dataset",
+                      "expression": "`flow_dataset`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p2_filter_flow_dataset_1_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "flow_dataset",
+                    "displayName": "Flow Dataset",
+                    "queryName": "q_p2_filter_flow_dataset_0_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Monitored Table",
+                    "queryName": "q_p2_filter_flow_dataset_1_ds_pipe_freshness_flows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flow / Target Dataset"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_slo_status",
+            "queries": [
+              {
+                "name": "q_p2_filter_slo_status_0_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "slo_status",
+                      "expression": "`slo_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "slo_status",
+                    "displayName": "Freshness SLO Status",
+                    "queryName": "q_p2_filter_slo_status_0_ds_pipe_freshness_flows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness SLO Status"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_monitored_flows",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "m_flows",
+                      "expression": "MEASURE(`Distinct Monitored Flows`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_flows",
+                  "displayName": "Dataset Flows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Dataset Flows"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_fresh_ratio",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "m_fresh_ok",
+                      "expression": "MEASURE(`Freshness Healthy Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_fresh_ok",
+                  "displayName": "Healthy Tables %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness SLO Compliance"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_fresh_breach",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "m_breach",
+                      "expression": "MEASURE(`Freshness Breached Count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_breach",
+                  "displayName": "SLO Breaches",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Freshness Breached Tables"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_stream_lat",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "m_lat",
+                      "expression": "MEASURE(`Avg Streaming Latency Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_lat",
+                  "displayName": "Avg Latency (s)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Streaming Latency (Sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_flow_progress_bars",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "flow_dataset",
+                      "expression": "`flow_dataset`"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "m_pass_rec",
+                      "expression": "MEASURE(`Passed Flow Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_rec",
+                      "expression": "MEASURE(`Quality Failure Evaluations`)"
+                    },
+                    {
+                      "name": "avg_flow_tput",
+                      "expression": "AVG(`est_flow_rows_per_sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_pass_rec",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Validated Flow Evaluations"
+                },
+                "y": {
+                  "fieldName": "flow_dataset",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pipeline Flow / Dataset"
+                },
+                "color": {
+                  "fieldName": "pipeline_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Declarative Pipeline"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_fail_rec",
+                    "displayName": "Failed Evaluations"
+                  },
+                  {
+                    "fieldName": "avg_flow_tput",
+                    "displayName": "Est. Flow Eval / Sec"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flow Progress \u2014 Records Processed & Validated per Dataset Flow"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_freshness_lag_bars",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "slo_status",
+                      "expression": "`slo_status`"
+                    },
+                    {
+                      "name": "max_mins",
+                      "expression": "MAX(`minutes_since_update`)"
+                    },
+                    {
+                      "name": "slo_min",
+                      "expression": "MAX(`slo_target_min`)"
+                    },
+                    {
+                      "name": "max_rows",
+                      "expression": "MAX(`row_count`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "max_mins",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Minutes Since Update"
+                },
+                "y": {
+                  "fieldName": "table_short",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Medallion Table"
+                },
+                "color": {
+                  "fieldName": "slo_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "SLO Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "slo_min",
+                    "displayName": "SLO Target (Min)"
+                  },
+                  {
+                    "fieldName": "max_rows",
+                    "displayName": "Current Row Count"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Data Freshness Lag (Minutes Since Last Update) by Governed Table"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_flow_progress_timeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "event_timestamp",
+                      "expression": "`event_timestamp`"
+                    },
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    },
+                    {
+                      "name": "m_tot_chk",
+                      "expression": "MEASURE(`Total Flow Records Checked`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_timestamp",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Flow Progress Timestamp"
+                },
+                "y": {
+                  "fieldName": "m_tot_chk",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Flow Records Evaluated"
+                },
+                "color": {
+                  "fieldName": "layer",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Medallion Layer"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flow Evaluation Progress Over Pipeline Updates"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_table_freshness_flow_scorecard",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "layer",
+                      "expression": "`layer`"
+                    },
+                    {
+                      "name": "table_short",
+                      "expression": "`table_short`"
+                    },
+                    {
+                      "name": "max_rows",
+                      "expression": "MAX(`row_count`)"
+                    },
+                    {
+                      "name": "latest_ts",
+                      "expression": "MAX(`latest_record_ts`)"
+                    },
+                    {
+                      "name": "mins_ago",
+                      "expression": "MAX(`minutes_since_update`)"
+                    },
+                    {
+                      "name": "slo_min",
+                      "expression": "MAX(`slo_target_min`)"
+                    },
+                    {
+                      "name": "avg_lat",
+                      "expression": "MAX(`avg_latency_sec`)"
+                    },
+                    {
+                      "name": "slo_status",
+                      "expression": "MAX(`slo_status`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Owning Pipeline"
+                  },
+                  {
+                    "fieldName": "layer",
+                    "displayName": "Layer"
+                  },
+                  {
+                    "fieldName": "table_short",
+                    "displayName": "Table"
+                  },
+                  {
+                    "fieldName": "max_rows",
+                    "displayName": "Row Count"
+                  },
+                  {
+                    "fieldName": "latest_ts",
+                    "displayName": "Latest Record (UTC)"
+                  },
+                  {
+                    "fieldName": "mins_ago",
+                    "displayName": "Mins Ago"
+                  },
+                  {
+                    "fieldName": "slo_min",
+                    "displayName": "SLO (Min)"
+                  },
+                  {
+                    "fieldName": "avg_lat",
+                    "displayName": "Avg Latency (s)"
+                  },
+                  {
+                    "fieldName": "slo_status",
+                    "displayName": "Freshness Status"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Medallion Table Freshness, Row Volume & Streaming Latency Scorecard"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3_expectation_quality_breakdown",
+      "displayName": "3. Expectation & Quality Breakdown",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p3_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 3. Declarative Pipeline Expectation Breakdown & Quality Failures (M-42 / M-43 / M-139 / M-154)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Rule-Level Pass/Fail Breakdown Emitted by flow_progress Events: Warn, Drop/Quarantine, and Fail Action Tiers"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_rule",
+            "queries": [
+              {
+                "name": "q_p3_filter_rule_0_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "expectation_name",
+                    "displayName": "Expectation Rule",
+                    "queryName": "q_p3_filter_rule_0_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Expectation Rule Name"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_action_tier",
+            "queries": [
+              {
+                "name": "q_p3_filter_action_tier_0_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Action Tier",
+                    "queryName": "q_p3_filter_action_tier_0_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Expectation Action / Severity"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_alert_flag",
+            "queries": [
+              {
+                "name": "q_p3_filter_alert_flag_0_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "quality_slo_state",
+                      "expression": "`quality_slo_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "quality_slo_state",
+                    "displayName": "Quality SLO Status",
+                    "queryName": "q_p3_filter_alert_flag_0_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "99% Quality SLO Status"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_exp_pass_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "m_exp_pass",
+                      "expression": "MEASURE(`Expectation Pass Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_exp_pass",
+                  "displayName": "Pass Rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Expectation Pass Rate (SLO >= 99%)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_exp_checked",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "m_exp_chk",
+                      "expression": "MEASURE(`Total Flow Records Checked`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_exp_chk",
+                  "displayName": "Evaluations Checked",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total Expectation Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_exp_failed",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "m_exp_fail",
+                      "expression": "MEASURE(`Quality Failure Evaluations`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_exp_fail",
+                  "displayName": "Failed Evaluations",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quality Failure Evaluations"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_quar_distinct",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "m_quar_cnt",
+                      "expression": "MEASURE(`Distinct Quarantined Rows`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_quar_cnt",
+                  "displayName": "Quarantined Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Distinct Quarantined Payloads"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_expectation_heatmap",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "flow_dataset",
+                      "expression": "`flow_dataset`"
+                    },
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    },
+                    {
+                      "name": "m_exp_pass",
+                      "expression": "MEASURE(`Expectation Pass Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_exp_fail",
+                      "expression": "MEASURE(`Quality Failure Evaluations`)"
+                    },
+                    {
+                      "name": "m_exp_chk",
+                      "expression": "MEASURE(`Total Flow Records Checked`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "heatmap",
+              "encodings": {
+                "x": {
+                  "fieldName": "flow_dataset",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Pipeline Flow / Dataset"
+                },
+                "y": {
+                  "fieldName": "expectation_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Expectation Rule"
+                },
+                "color": {
+                  "fieldName": "m_exp_pass",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Pass Rate Ratio"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_exp_fail",
+                    "displayName": "Quality Failures"
+                  },
+                  {
+                    "fieldName": "m_exp_chk",
+                    "displayName": "Evaluations Checked"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flow Dataset x Expectation Rule Pass-Rate Heatmap"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_ranked_quality_failures",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "m_exp_fail",
+                      "expression": "MEASURE(`Quality Failure Evaluations`)"
+                    },
+                    {
+                      "name": "m_exp_pass",
+                      "expression": "MEASURE(`Expectation Pass Rate Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_exp_fail",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Failed Evaluations"
+                },
+                "y": {
+                  "fieldName": "expectation_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Expectation Rule"
+                },
+                "color": {
+                  "fieldName": "severity",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Action / Severity"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_exp_pass",
+                    "displayName": "Pass Rate"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quality Failures Ranked by Expectation Rule & Action Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 7,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_table_expectation_breakdown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "latest_ts",
+                      "expression": "MAX(`event_timestamp`)"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "MAX(`update_id`)"
+                    },
+                    {
+                      "name": "flow_dataset",
+                      "expression": "`flow_dataset`"
+                    },
+                    {
+                      "name": "expectation_name",
+                      "expression": "`expectation_name`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "m_exp_chk",
+                      "expression": "MEASURE(`Total Flow Records Checked`)"
+                    },
+                    {
+                      "name": "m_pass_rec",
+                      "expression": "MEASURE(`Passed Flow Evaluations`)"
+                    },
+                    {
+                      "name": "m_exp_fail",
+                      "expression": "MEASURE(`Quality Failure Evaluations`)"
+                    },
+                    {
+                      "name": "m_fail_rate",
+                      "expression": "MEASURE(`Expectation Failure Rate Ratio`)"
+                    },
+                    {
+                      "name": "m_exp_pass",
+                      "expression": "MEASURE(`Expectation Pass Rate Ratio`)"
+                    },
+                    {
+                      "name": "slo_state",
+                      "expression": "MAX(`quality_slo_state`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "latest_ts",
+                    "displayName": "Latest Evaluation (UTC)"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline"
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Latest Update ID"
+                  },
+                  {
+                    "fieldName": "flow_dataset",
+                    "displayName": "Flow / Dataset"
+                  },
+                  {
+                    "fieldName": "expectation_name",
+                    "displayName": "Expectation Rule"
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "Action Tier"
+                  },
+                  {
+                    "fieldName": "m_exp_chk",
+                    "displayName": "Checked"
+                  },
+                  {
+                    "fieldName": "m_pass_rec",
+                    "displayName": "Passed"
+                  },
+                  {
+                    "fieldName": "m_exp_fail",
+                    "displayName": "Failed"
+                  },
+                  {
+                    "fieldName": "m_fail_rate",
+                    "displayName": "Failure Ratio"
+                  },
+                  {
+                    "fieldName": "m_exp_pass",
+                    "displayName": "Pass Rate"
+                  },
+                  {
+                    "fieldName": "slo_state",
+                    "displayName": "Quality SLO"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Expectation Breakdown Table (Per Pipeline, Flow Dataset & Rule)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "p4_pipeline_incident_detail",
+      "displayName": "4. Incident Detail & Triage",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p4_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 4. Declarative Pipeline Incident Detail & Quarantine Triage (M-140 / M-141 / M-155)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Right-Click Any Pipeline, Status, or Flow on Pages 1-3 to Drill Here: Update Error Messages, Incident Classification & PII-Safe Quarantine Triage"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_pipeline",
+            "queries": [
+              {
+                "name": "q_p4_dt_pipeline_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_pipeline_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_pipeline_2_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p4_dt_pipeline_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p4_dt_pipeline_1_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_p4_dt_pipeline_2_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_status",
+            "queries": [
+              {
+                "name": "q_p4_dt_status_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_status_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status",
+                    "queryName": "q_p4_dt_status_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status",
+                    "queryName": "q_p4_dt_status_1_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Lifecycle Status (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_incident_class",
+            "queries": [
+              {
+                "name": "q_p4_filter_incident_class_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "incident_classification",
+                      "expression": "`incident_classification`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "incident_classification",
+                    "displayName": "Incident Classification",
+                    "queryName": "q_p4_filter_incident_class_0_ds_pipe_updates"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Incident Classification"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_quar_reason",
+            "queries": [
+              {
+                "name": "q_p4_filter_quar_reason_0_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "quarantine_reason",
+                      "expression": "`quarantine_reason`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "quarantine_reason",
+                    "displayName": "Quarantine Reason",
+                    "queryName": "q_p4_filter_quar_reason_0_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quarantine Defect Reason"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_viewer",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "viewer_id",
+                      "expression": "MAX(`viewer_identity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "viewer_id",
+                  "displayName": "Viewer Email"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Engineer Viewer"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_err_updates",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "m_err_upd",
+                      "expression": "MEASURE(`Updates With Incident Errors`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_err_upd",
+                  "displayName": "Error Updates",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Updates With Error Events"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_last_fail_ts",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "max_fail_ts",
+                      "expression": "MAX(`failed_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "max_fail_ts",
+                  "displayName": "Last Failure"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest Failed Update (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_pend_quar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "m_pend_q",
+                      "expression": "MEASURE(`Pending Quarantine Incidents`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_pend_q",
+                  "displayName": "Pending Rows",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pending Quarantine Incidents"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_incident_classes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "incident_classification",
+                      "expression": "`incident_classification`"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "m_upd",
+                      "expression": "MEASURE(`Total Pipeline Updates`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_upd",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Update Count"
+                },
+                "y": {
+                  "fieldName": "incident_classification",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Incident Classification"
+                },
+                "color": {
+                  "fieldName": "pipeline_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Declarative Pipeline"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Updates by Incident & Diagnostic Classification"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_quarantine_by_pipeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "silver_table",
+                      "expression": "`silver_table`"
+                    },
+                    {
+                      "name": "quarantine_reason",
+                      "expression": "`quarantine_reason`"
+                    },
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "m_quar_cnt",
+                      "expression": "MEASURE(`Distinct Quarantined Rows`)"
+                    },
+                    {
+                      "name": "latest_q",
+                      "expression": "MAX(`quarantined_at`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Declarative Pipeline"
+                  },
+                  {
+                    "fieldName": "silver_table",
+                    "displayName": "Quarantine Table"
+                  },
+                  {
+                    "fieldName": "quarantine_reason",
+                    "displayName": "Defect Reason Code"
+                  },
+                  {
+                    "fieldName": "status",
+                    "displayName": "Remediation Status"
+                  },
+                  {
+                    "fieldName": "m_quar_cnt",
+                    "displayName": "Quarantined Rows"
+                  },
+                  {
+                    "fieldName": "latest_q",
+                    "displayName": "Latest Incident (UTC)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Pipeline Quarantine Incident Summary (PII-Safe Root Causes)"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 7,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_update_incident_ledger",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "started_at",
+                      "expression": "`started_at`"
+                    },
+                    {
+                      "name": "ended_at",
+                      "expression": "`ended_at`"
+                    },
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    },
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    },
+                    {
+                      "name": "update_id",
+                      "expression": "`update_id`"
+                    },
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    },
+                    {
+                      "name": "duration_sec",
+                      "expression": "`duration_sec`"
+                    },
+                    {
+                      "name": "total_output_rows",
+                      "expression": "`total_output_rows`"
+                    },
+                    {
+                      "name": "throughput_rows_per_sec",
+                      "expression": "`throughput_rows_per_sec`"
+                    },
+                    {
+                      "name": "incident_classification",
+                      "expression": "`incident_classification`"
+                    },
+                    {
+                      "name": "error_detail",
+                      "expression": "`error_detail`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "started_at",
+                    "displayName": "Started At (UTC)"
+                  },
+                  {
+                    "fieldName": "ended_at",
+                    "displayName": "Ended At (UTC)"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Env"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name"
+                  },
+                  {
+                    "fieldName": "update_id",
+                    "displayName": "Update ID"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Lifecycle Status"
+                  },
+                  {
+                    "fieldName": "duration_sec",
+                    "displayName": "Duration (s)"
+                  },
+                  {
+                    "fieldName": "total_output_rows",
+                    "displayName": "Output Rows"
+                  },
+                  {
+                    "fieldName": "throughput_rows_per_sec",
+                    "displayName": "Rows / Sec"
+                  },
+                  {
+                    "fieldName": "incident_classification",
+                    "displayName": "Incident Type"
+                  },
+                  {
+                    "fieldName": "error_detail",
+                    "displayName": "Error Message / Diagnostic Detail"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline Update & Error Incident Detail Ledger (Update ID, Status, Throughput & Error Diagnostic)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_filters_panel",
+      "displayName": "Global Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layout": [
+        {
+          "widget": {
+            "name": "gf_pipeline_name",
+            "queries": [
+              {
+                "name": "q_gf_pipeline_name_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_name_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_name_2_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_name_3_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "pipeline_name",
+                      "expression": "`pipeline_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_gf_pipeline_name_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_gf_pipeline_name_1_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_gf_pipeline_name_2_ds_pipe_freshness_flows"
+                  },
+                  {
+                    "fieldName": "pipeline_name",
+                    "displayName": "Pipeline Name",
+                    "queryName": "q_gf_pipeline_name_3_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Declarative Pipeline"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_environment",
+            "queries": [
+              {
+                "name": "q_gf_environment_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_2_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_environment_3_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "env",
+                      "expression": "`env`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_1_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_2_ds_pipe_freshness_flows"
+                  },
+                  {
+                    "fieldName": "env",
+                    "displayName": "Environment",
+                    "queryName": "q_gf_environment_3_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Environment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_update_date",
+            "queries": [
+              {
+                "name": "q_gf_update_date_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_update_date_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_update_date_2_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_update_date_3_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Update Date",
+                    "queryName": "q_gf_update_date_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Evaluation Date",
+                    "queryName": "q_gf_update_date_1_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Freshness Check Date",
+                    "queryName": "q_gf_update_date_2_ds_pipe_freshness_flows"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Quarantine Date",
+                    "queryName": "q_gf_update_date_3_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update / Check Date Range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_update_status",
+            "queries": [
+              {
+                "name": "q_gf_update_status_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_update_status_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "normalized_status",
+                      "expression": "`normalized_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Update Status",
+                    "queryName": "q_gf_update_status_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "normalized_status",
+                    "displayName": "Update Status",
+                    "queryName": "q_gf_update_status_1_ds_pipe_flow_expectations"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Update Lifecycle Status (M-142)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_pipeline_mode",
+            "queries": [
+              {
+                "name": "q_gf_pipeline_mode_0_ds_pipe_updates",
+                "query": {
+                  "datasetName": "ds_pipe_updates",
+                  "fields": [
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_mode_1_ds_pipe_flow_expectations",
+                "query": {
+                  "datasetName": "ds_pipe_flow_expectations",
+                  "fields": [
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_mode_2_ds_pipe_freshness_flows",
+                "query": {
+                  "datasetName": "ds_pipe_freshness_flows",
+                  "fields": [
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_pipeline_mode_3_ds_pipe_quarantine_incidents",
+                "query": {
+                  "datasetName": "ds_pipe_quarantine_incidents",
+                  "fields": [
+                    {
+                      "name": "pipeline_mode",
+                      "expression": "`pipeline_mode`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "pipeline_mode",
+                    "displayName": "Pipeline Mode",
+                    "queryName": "q_gf_pipeline_mode_0_ds_pipe_updates"
+                  },
+                  {
+                    "fieldName": "pipeline_mode",
+                    "displayName": "Pipeline Mode",
+                    "queryName": "q_gf_pipeline_mode_1_ds_pipe_flow_expectations"
+                  },
+                  {
+                    "fieldName": "pipeline_mode",
+                    "displayName": "Pipeline Mode",
+                    "queryName": "q_gf_pipeline_mode_2_ds_pipe_freshness_flows"
+                  },
+                  {
+                    "fieldName": "pipeline_mode",
+                    "displayName": "Pipeline Mode",
+                    "queryName": "q_gf_pipeline_mode_3_ds_pipe_quarantine_incidents"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Workload Mode (Batch vs Streaming)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}

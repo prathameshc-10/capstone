@@ -50,8 +50,7 @@
               "encodings": {
                 "text": {
                   "lines": [
-                    "# Regional Manager Executive Overview\n",
-                    "Revenue, profit, returns and store performance for your region. Data is restricted to your assigned region by row-level security."
+                    "## Regional performance\nSales, profit, returns and store results across your permitted regions. Rates use totals for the selected scope."
                   ],
                   "fields": []
                 }
@@ -86,26 +85,44 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue"
+                "title": "Net revenue"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(net_revenue)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
+              }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
               }
             }
           },
           "position": {
             "x": 0,
             "y": 2,
-            "width": 2,
-            "height": 3
+            "width": 4,
+            "height": 2
           }
         },
         {
@@ -129,26 +146,44 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Profit"
+                "title": "Gross profit"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(gross_profit)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
-            "x": 2,
+            "x": 4,
             "y": 2,
-            "width": 2,
-            "height": 3
+            "width": 4,
+            "height": 2
           }
         },
         {
@@ -161,8 +196,8 @@
                   "datasetName": "ds_regional_revenue",
                   "fields": [
                     {
-                      "name": "avg(profit_margin_pct)",
-                      "expression": "AVG(`profit_margin_pct`)"
+                      "name": "Profit margin",
+                      "expression": "CASE WHEN SUM(`net_revenue`) > 0 THEN ROUND(100.0 * SUM(`gross_profit`) / SUM(`net_revenue`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -172,26 +207,45 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Avg Profit Margin %"
+                "title": "Profit margin"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "avg(profit_margin_pct)",
-                  "rowNumber": 0
+                  "fieldName": "Profit margin",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%",
+                  "displayName": "Profit margin (%)"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
-            "x": 4,
+            "x": 8,
             "y": 2,
-            "width": 2,
-            "height": 3
+            "width": 4,
+            "height": 2
           }
         },
         {
@@ -215,26 +269,44 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returned Amount"
+                "title": "Return value"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(returned_amount)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
-            "x": 8,
-            "y": 2,
-            "width": 2,
-            "height": 3
+            "x": 4,
+            "y": 4,
+            "width": 4,
+            "height": 2
           }
         },
         {
@@ -262,28 +334,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue by Region"
+                "title": "Net revenue by region"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
                   "fieldName": "sum(net_revenue)",
-                  "displayName": "net_revenue",
+                  "displayName": "Net revenue",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
@@ -296,7 +368,7 @@
           },
           "position": {
             "x": 0,
-            "y": 5,
+            "y": 12,
             "width": 6,
             "height": 6
           }
@@ -326,28 +398,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Profit by Region"
+                "title": "Gross profit by region"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
                   "fieldName": "sum(gross_profit)",
-                  "displayName": "gross_profit",
+                  "displayName": "Gross profit",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
@@ -360,7 +432,7 @@
           },
           "position": {
             "x": 6,
-            "y": 5,
+            "y": 12,
             "width": 6,
             "height": 6
           }
@@ -390,28 +462,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue by Store"
+                "title": "Net revenue by store"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "store_name",
-                  "displayName": "store_name",
+                  "displayName": "Store name",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
                   "fieldName": "sum(net_revenue)",
-                  "displayName": "net_revenue",
+                  "displayName": "Net revenue",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "store_name",
-                  "displayName": "store_name",
+                  "displayName": "Store name",
                   "scale": {
                     "type": "categorical"
                   }
@@ -424,7 +496,7 @@
           },
           "position": {
             "x": 0,
-            "y": 11,
+            "y": 18,
             "width": 6,
             "height": 6
           }
@@ -454,28 +526,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returns by Product Category"
+                "title": "Returns by product category"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "product_category",
-                  "displayName": "product_category",
+                  "displayName": "Product category",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
                   "fieldName": "sum(returned_amount)",
-                  "displayName": "returned_amount",
+                  "displayName": "Returned amount",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "product_category",
-                  "displayName": "product_category",
+                  "displayName": "Product category",
                   "scale": {
                     "type": "categorical"
                   }
@@ -488,7 +560,7 @@
           },
           "position": {
             "x": 6,
-            "y": 11,
+            "y": 18,
             "width": 6,
             "height": 6
           }
@@ -518,7 +590,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue Trend"
+                "title": "Monthly net revenue ($)"
               },
               "version": 3,
               "widgetType": "line",
@@ -545,8 +617,8 @@
           },
           "position": {
             "x": 0,
-            "y": 17,
-            "width": 8,
+            "y": 6,
+            "width": 7,
             "height": 6
           }
         },
@@ -564,8 +636,8 @@
                       "expression": "`sales_region`"
                     },
                     {
-                      "name": "avg(return_rate_pct)",
-                      "expression": "AVG(`return_rate_pct`)"
+                      "name": "Unit return rate",
+                      "expression": "CASE WHEN SUM(`units_sold`) > 0 THEN ROUND(100.0 * SUM(`units_returned`) / SUM(`units_sold`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -575,28 +647,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Return Rate % by Region"
+                "title": "Unit return rate by region (%)"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
-                  "fieldName": "avg(return_rate_pct)",
-                  "displayName": "Return Rate %",
+                  "fieldName": "Unit return rate",
+                  "displayName": "Unit return rate (%)",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "sales_region",
-                  "displayName": "sales_region",
+                  "displayName": "Sales region",
                   "scale": {
                     "type": "categorical"
                   }
@@ -608,9 +680,9 @@
             }
           },
           "position": {
-            "x": 8,
-            "y": 17,
-            "width": 4,
+            "x": 7,
+            "y": 6,
+            "width": 5,
             "height": 6
           }
         },
@@ -642,19 +714,36 @@
               "encodings": {
                 "value": {
                   "fieldName": "sum(transaction_count)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
-            "x": 6,
-            "y": 2,
-            "width": 2,
-            "height": 3
+            "x": 0,
+            "y": 4,
+            "width": 4,
+            "height": 2
           }
         },
         {
@@ -667,8 +756,8 @@
                   "datasetName": "ds_monthly_returns",
                   "fields": [
                     {
-                      "name": "avg(return_rate_pct)",
-                      "expression": "AVG(`return_rate_pct`)"
+                      "name": "Unit return rate",
+                      "expression": "CASE WHEN SUM(`units_sold`) > 0 THEN ROUND(100.0 * SUM(`units_returned`) / SUM(`units_sold`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -678,26 +767,45 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Return Rate %"
+                "title": "Unit return rate"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "avg(return_rate_pct)",
-                  "rowNumber": 0
+                  "fieldName": "Unit return rate",
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%",
+                  "displayName": "Unit return rate (%)"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
             }
           },
           "position": {
-            "x": 10,
-            "y": 2,
-            "width": 2,
-            "height": 3
+            "x": 8,
+            "y": 4,
+            "width": 4,
+            "height": 2
           }
         }
       ],
@@ -706,7 +814,7 @@
     },
     {
       "name": "p1_regional_overview",
-      "displayName": "Regional Revenue & Profit",
+      "displayName": "Revenue & Profit",
       "layout": [
         {
           "widget": {
@@ -729,24 +837,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue"
+                "title": "Net revenue"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(net_revenue)",
-                  "displayName": "Net Revenue"
+                  "displayName": "Net Revenue",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 0,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -772,24 +898,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Profit"
+                "title": "Gross profit"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(gross_profit)",
-                  "displayName": "Gross Profit"
+                  "displayName": "Gross Profit",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
             }
           },
           "position": {
             "x": 9,
-            "y": 0,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -804,8 +948,8 @@
                   "datasetName": "ds_regional_revenue",
                   "fields": [
                     {
-                      "name": "avg(profit_margin_pct)",
-                      "expression": "AVG(`profit_margin_pct`)"
+                      "name": "Profit margin",
+                      "expression": "CASE WHEN SUM(`net_revenue`) > 0 THEN ROUND(100.0 * SUM(`gross_profit`) / SUM(`net_revenue`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -815,24 +959,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Profit Margin %"
+                "title": "Profit margin"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "avg(profit_margin_pct)",
-                  "displayName": "Profit Margin %"
+                  "fieldName": "Profit margin",
+                  "displayName": "Profit margin (%)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 2,
+            "y": 4,
             "width": 3,
             "height": 2
           }
@@ -868,17 +1030,34 @@
               "encodings": {
                 "value": {
                   "fieldName": "sum(transaction_count)",
-                  "displayName": "Transactions"
+                  "displayName": "Transactions",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 3,
-            "y": 2,
+            "y": 4,
             "width": 3,
             "height": 2
           }
@@ -913,7 +1092,7 @@
               "frame": {
                 "showTitle": true,
                 "title": {
-                  "value": "Revenue & Profit Trend",
+                  "value": "Monthly revenue and profit ($)",
                   "fields": []
                 }
               },
@@ -950,9 +1129,9 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -980,7 +1159,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Profit by Region"
+                "title": "Gross profit by region"
               },
               "version": 3,
               "widgetType": "bar",
@@ -1003,7 +1182,8 @@
                   "fieldName": "sales_region",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "sales_region"
                 }
               },
               "data": {
@@ -1013,9 +1193,9 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -1048,7 +1228,7 @@
               "frame": {
                 "showTitle": true,
                 "title": {
-                  "value": "Monthly Volume Detail",
+                  "value": "Monthly sales volume",
                   "fields": []
                 }
               },
@@ -1077,9 +1257,9 @@
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 12,
             "width": 12,
-            "height": 5
+            "height": 9
           }
         },
         {
@@ -1103,24 +1283,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Product Cost"
+                "title": "Product cost"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(product_cost)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 6,
-            "y": 0,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1146,24 +1344,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Revenue"
+                "title": "Gross revenue"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(gross_revenue)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 3,
-            "y": 0,
+            "y": 2,
             "width": 3,
             "height": 2
           }
@@ -1189,24 +1405,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Units Sold"
+                "title": "Units sold"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(units_sold)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
             }
           },
           "position": {
             "x": 6,
-            "y": 2,
+            "y": 4,
             "width": 3,
             "height": 2
           }
@@ -1232,25 +1465,65 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Regions in Scope"
+                "title": "Regions in scope"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(sales_region)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
             }
           },
           "position": {
             "x": 9,
-            "y": 2,
+            "y": 4,
             "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "regional_heading_1",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Revenue and profitability\nProfit margin divides total gross profit by total net revenue for the selected regions."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
             "height": 2
           }
         }
@@ -1260,7 +1533,7 @@
     },
     {
       "name": "p2_regional_returns",
-      "displayName": "Regional Returns",
+      "displayName": "Returns",
       "layout": [
         {
           "widget": {
@@ -1272,8 +1545,8 @@
                   "datasetName": "ds_monthly_returns",
                   "fields": [
                     {
-                      "name": "avg(return_rate_pct)",
-                      "expression": "AVG(`return_rate_pct`)"
+                      "name": "Unit return rate",
+                      "expression": "CASE WHEN SUM(`units_sold`) > 0 THEN ROUND(100.0 * SUM(`units_returned`) / SUM(`units_sold`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -1283,24 +1556,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Return Rate %"
+                "title": "Unit return rate"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "avg(return_rate_pct)",
-                  "displayName": "Return Rate %"
+                  "fieldName": "Unit return rate",
+                  "displayName": "Unit return rate (%)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "{{ @formatted }}%"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -1326,24 +1617,42 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returned Amount"
+                "title": "Return value"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(returned_amount)",
-                  "displayName": "Returned Amount"
+                  "displayName": "Returned Amount",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  },
+                  "formatTemplate": "${{ @formatted }}"
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 4,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -1370,7 +1679,7 @@
               "frame": {
                 "showTitle": true,
                 "title": {
-                  "value": "Units Returned",
+                  "value": "Units returned",
                   "fields": []
                 }
               },
@@ -1379,17 +1688,34 @@
               "encodings": {
                 "value": {
                   "fieldName": "sum(units_returned)",
-                  "displayName": "Units Returned"
+                  "displayName": "Units Returned",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 8,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -1419,7 +1745,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returned Amount Trend"
+                "title": "Monthly return value ($)"
               },
               "version": 3,
               "widgetType": "line",
@@ -1446,9 +1772,9 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -1476,7 +1802,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returns by Category"
+                "title": "Returns by category"
               },
               "version": 3,
               "widgetType": "bar",
@@ -1499,7 +1825,8 @@
                   "fieldName": "product_category",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "product_category"
                 }
               },
               "data": {
@@ -1509,9 +1836,9 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -1547,7 +1874,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returns Detail"
+                "title": "Returns detail"
               },
               "version": 2,
               "widgetType": "table",
@@ -1578,9 +1905,9 @@
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 18,
             "width": 12,
-            "height": 5
+            "height": 9
           }
         },
         {
@@ -1597,8 +1924,8 @@
                       "expression": "DATE_TRUNC(\"MONTH\", `month_start`)"
                     },
                     {
-                      "name": "avg(return_rate_pct)",
-                      "expression": "AVG(`return_rate_pct`)"
+                      "name": "Unit return rate",
+                      "expression": "CASE WHEN SUM(`units_sold`) > 0 THEN ROUND(100.0 * SUM(`units_returned`) / SUM(`units_sold`), 2) ELSE 0.0 END"
                     }
                   ],
                   "disaggregated": false
@@ -1608,7 +1935,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Return Rate % Trend"
+                "title": "Monthly unit return rate (%)"
               },
               "version": 3,
               "widgetType": "line",
@@ -1621,8 +1948,8 @@
                   }
                 },
                 "y": {
-                  "fieldName": "avg(return_rate_pct)",
-                  "displayName": "Return Rate %",
+                  "fieldName": "Unit return rate",
+                  "displayName": "Unit return rate (%)",
                   "scale": {
                     "type": "quantitative"
                   }
@@ -1635,9 +1962,9 @@
           },
           "position": {
             "x": 0,
-            "y": 14,
+            "y": 12,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -1665,14 +1992,14 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Returned Amount by Store"
+                "title": "Returned amount by store"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "store_name",
-                  "displayName": "store_name",
+                  "displayName": "Store name",
                   "scale": {
                     "type": "categorical"
                   }
@@ -1686,7 +2013,7 @@
                 },
                 "color": {
                   "fieldName": "store_name",
-                  "displayName": "store_name",
+                  "displayName": "Store name",
                   "scale": {
                     "type": "categorical"
                   }
@@ -1699,9 +2026,9 @@
           },
           "position": {
             "x": 6,
-            "y": 14,
+            "y": 12,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -1725,24 +2052,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Stores with Returns"
+                "title": "Stores with returns"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(store_name)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 2,
+            "y": 4,
             "width": 4,
             "height": 2
           }
@@ -1768,24 +2112,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Products Returned"
+                "title": "Products returned"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(product_name)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 4,
-            "y": 2,
+            "y": 4,
             "width": 4,
             "height": 2
           }
@@ -1811,25 +2172,65 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Brands Returned"
+                "title": "Brands returned"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(brand_name)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
             }
           },
           "position": {
             "x": 8,
-            "y": 2,
+            "y": 4,
             "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "regional_heading_2",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Returns by store and category\nReturn rate divides returned units by units sold. With no sales, the rate displays 0%."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
             "height": 2
           }
         }
@@ -1839,7 +2240,7 @@
     },
     {
       "name": "p3_store_performance",
-      "displayName": "Store & Inventory Health",
+      "displayName": "Stores & Inventory",
       "layout": [
         {
           "widget": {
@@ -1863,7 +2264,7 @@
               "frame": {
                 "showTitle": true,
                 "title": {
-                  "value": "Active Stores in Scope",
+                  "value": "Active stores",
                   "fields": []
                 }
               },
@@ -1872,17 +2273,34 @@
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(store_name)",
-                  "displayName": "Active Stores in Scope"
+                  "displayName": "Active Stores in Scope",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              },
+              "widgetBorderColor": {
+                "light": "#D8F3ED",
+                "dark": "#133939"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -1897,8 +2315,8 @@
                   "datasetName": "ds_store_inventory",
                   "fields": [
                     {
-                      "name": "sum(current_stock_on_hand)",
-                      "expression": "SUM(`current_stock_on_hand`)"
+                      "name": "Warehouses",
+                      "expression": "COUNT(DISTINCT `warehouse_code`)"
                     }
                   ],
                   "disaggregated": false
@@ -1909,7 +2327,7 @@
               "frame": {
                 "showTitle": true,
                 "title": {
-                  "value": "Stock on Hand",
+                  "value": "Warehouses reporting",
                   "fields": []
                 }
               },
@@ -1917,18 +2335,35 @@
               "widgetType": "counter",
               "encodings": {
                 "value": {
-                  "fieldName": "sum(current_stock_on_hand)",
-                  "displayName": "Stock on Hand"
+                  "fieldName": "Warehouses",
+                  "displayName": "Warehouses",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 4,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -1958,7 +2393,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Revenue by Store"
+                "title": "Net revenue by store"
               },
               "version": 3,
               "widgetType": "bar",
@@ -1981,7 +2416,8 @@
                   "fieldName": "store_name",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "store_name"
                 }
               },
               "data": {
@@ -1991,9 +2427,9 @@
           },
           "position": {
             "x": 0,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -2006,12 +2442,12 @@
                   "datasetName": "ds_store_inventory",
                   "fields": [
                     {
-                      "name": "stock_status",
-                      "expression": "`stock_status`"
+                      "name": "warehouse_code",
+                      "expression": "`warehouse_code`"
                     },
                     {
-                      "name": "sum(current_stock_on_hand)",
-                      "expression": "SUM(`current_stock_on_hand`)"
+                      "name": "Net unit change",
+                      "expression": "SUM(`net_stock_change`)"
                     }
                   ],
                   "disaggregated": false
@@ -2021,30 +2457,31 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Stock by Status"
+                "title": "Net unit change by warehouse"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
-                  "fieldName": "stock_status",
-                  "displayName": "Status",
+                  "fieldName": "warehouse_code",
+                  "displayName": "Warehouse",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
-                  "fieldName": "sum(current_stock_on_hand)",
-                  "displayName": "Stock on Hand",
+                  "fieldName": "Net unit change",
+                  "displayName": "Net unit change",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
-                  "fieldName": "stock_status",
+                  "fieldName": "warehouse_code",
                   "scale": {
                     "type": "categorical"
-                  }
+                  },
+                  "displayName": "Warehouse"
                 }
               },
               "data": {
@@ -2054,9 +2491,9 @@
           },
           "position": {
             "x": 6,
-            "y": 4,
+            "y": 6,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -2096,7 +2533,7 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Store Performance"
+                "title": "Store performance"
               },
               "version": 2,
               "widgetType": "table",
@@ -2131,9 +2568,9 @@
           },
           "position": {
             "x": 0,
-            "y": 9,
+            "y": 18,
             "width": 12,
-            "height": 5
+            "height": 9
           }
         },
         {
@@ -2161,14 +2598,14 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Gross Profit by Store Type"
+                "title": "Gross profit by store type"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "store_type",
-                  "displayName": "store_type",
+                  "displayName": "Store type",
                   "scale": {
                     "type": "categorical"
                   }
@@ -2182,7 +2619,7 @@
                 },
                 "color": {
                   "fieldName": "store_type",
-                  "displayName": "store_type",
+                  "displayName": "Store type",
                   "scale": {
                     "type": "categorical"
                   }
@@ -2195,9 +2632,9 @@
           },
           "position": {
             "x": 0,
-            "y": 14,
+            "y": 12,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -2214,8 +2651,8 @@
                       "expression": "`product_category`"
                     },
                     {
-                      "name": "sum(current_stock_on_hand)",
-                      "expression": "SUM(`current_stock_on_hand`)"
+                      "name": "Events",
+                      "expression": "SUM(`inventory_event_count`)"
                     }
                   ],
                   "disaggregated": false
@@ -2225,28 +2662,28 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Stock on Hand by Category"
+                "title": "Inventory events by category"
               },
               "version": 3,
               "widgetType": "bar",
               "encodings": {
                 "x": {
                   "fieldName": "product_category",
-                  "displayName": "product_category",
+                  "displayName": "Product category",
                   "scale": {
                     "type": "categorical"
                   }
                 },
                 "y": {
-                  "fieldName": "sum(current_stock_on_hand)",
-                  "displayName": "Stock on Hand",
+                  "fieldName": "Events",
+                  "displayName": "Events",
                   "scale": {
                     "type": "quantitative"
                   }
                 },
                 "color": {
                   "fieldName": "product_category",
-                  "displayName": "product_category",
+                  "displayName": "Product category",
                   "scale": {
                     "type": "categorical"
                   }
@@ -2259,9 +2696,9 @@
           },
           "position": {
             "x": 6,
-            "y": 14,
+            "y": 12,
             "width": 6,
-            "height": 5
+            "height": 6
           }
         },
         {
@@ -2285,24 +2722,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Avg Days in Stock"
+                "title": "Avg. days in stock"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "avg(days_in_stock)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 4,
-            "y": 2,
+            "y": 4,
             "width": 4,
             "height": 2
           }
@@ -2328,24 +2782,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Net Stock Change"
+                "title": "Net unit change"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(net_stock_change)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              },
+              "widgetBorderColor": {
+                "light": "#EDE7FF",
+                "dark": "#302953"
+              }
             }
           },
           "position": {
             "x": 8,
-            "y": 0,
+            "y": 2,
             "width": 4,
             "height": 2
           }
@@ -2371,24 +2842,41 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Inventory Events"
+                "title": "Inventory events"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "sum(inventory_event_count)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              },
+              "widgetBorderColor": {
+                "light": "#E1EAFE",
+                "dark": "#1C3159"
+              }
             }
           },
           "position": {
             "x": 0,
-            "y": 2,
+            "y": 4,
             "width": 4,
             "height": 2
           }
@@ -2414,25 +2902,65 @@
             "spec": {
               "frame": {
                 "showTitle": true,
-                "title": "Products Stocked"
+                "title": "Products tracked"
               },
               "version": 2,
               "widgetType": "counter",
               "encodings": {
                 "value": {
                   "fieldName": "countdistinct(product_name)",
-                  "rowNumber": 0
+                  "rowNumber": 0,
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
                 }
               },
               "data": {
                 "queryName": "main_query"
               }
+            },
+            "specExtensions": {
+              "widgetBackgroundColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              },
+              "widgetBorderColor": {
+                "light": "#FFECD6",
+                "dark": "#432F21"
+              }
             }
           },
           "position": {
             "x": 8,
-            "y": 2,
+            "y": 4,
             "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "regional_heading_3",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "## Store performance and inventory activity\nInventory events show movement. Current stock balances are unavailable in this feed."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
             "height": 2
           }
         }
@@ -2585,35 +3113,38 @@
   "uiSettings": {
     "theme": {
       "canvasBackgroundColor": {
-        "light": "#EEF1F6",
-        "dark": "#0B1220"
+        "light": "#F1F5FA",
+        "dark": "#0B1324"
       },
       "widgetBackgroundColor": {
         "light": "#FFFFFF",
-        "dark": "#141E33"
+        "dark": "#132139"
       },
       "widgetBorderColor": {
-        "light": "#E1E6EF",
-        "dark": "#223152"
+        "light": "#DCE5F0",
+        "dark": "#2C405B"
       },
       "selectionColor": {
-        "light": "#0E9AA7",
-        "dark": "#F4A259"
+        "light": "#087779",
+        "dark": "#82C5FF"
       },
       "visualizationColors": [
-        "#0E9AA7",
-        "#F4A259",
-        "#3E5C9A",
-        "#E4572E",
-        "#7BC47F",
-        "#8E6C8A",
-        "#F2D16B"
+        "#087779",
+        "#315BC0",
+        "#DB7542",
+        "#C24668",
+        "#408CC0",
+        "#AD8525",
+        "#8D67B6",
+        "#489865",
+        "#556A91",
+        "#B9578D"
       ],
       "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED",
-      "widgetPadding": 16,
-      "widgetMargin": 8,
+      "widgetPadding": 12,
+      "widgetMargin": 10,
       "widgetCornerRadius": 12,
-      "widgetShadow": 10,
+      "widgetShadow": 2,
       "fontSettings": {
         "base": {
           "fontFamily": "Inter"

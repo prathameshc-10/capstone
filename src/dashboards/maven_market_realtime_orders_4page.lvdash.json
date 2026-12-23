@@ -1,0 +1,3535 @@
+{
+  "datasets": [
+    {
+      "name": "ds_rt_minute_windows",
+      "displayName": "1-Minute Windowed Order Metrics (gold_realtime_order_metrics)",
+      "columns": [
+        {
+          "displayName": "Avg Orders per Minute",
+          "expression": "SUM(`orders_per_minute`) / NULLIF(COUNT(DISTINCT `window_start`), 0)"
+        },
+        {
+          "displayName": "Avg Revenue per Minute",
+          "expression": "SUM(`revenue_per_minute`) / NULLIF(COUNT(DISTINCT `window_start`), 0)"
+        },
+        {
+          "displayName": "Windowed Gross Revenue",
+          "expression": "SUM(`revenue_per_minute`)"
+        },
+        {
+          "displayName": "Windowed Total Orders",
+          "expression": "SUM(`orders_per_minute`)"
+        },
+        {
+          "displayName": "Avg Ingestion Latency Sec",
+          "expression": "AVG(`avg_latency_sec`)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  m.window_start,\n",
+        "  m.window_end,\n",
+        "  CAST(m.window_start AS DATE) AS event_date,\n",
+        "  m.sales_region,\n",
+        "  COALESCE(m.payment_method, 'UNSPECIFIED') AS payment_method,\n",
+        "  m.orders_per_minute,\n",
+        "  m.active_customers,\n",
+        "  m.units_ordered,\n",
+        "  m.revenue_per_minute,\n",
+        "  m.latest_event_time,\n",
+        "  m.avg_latency_sec\n",
+        "FROM maven_dev.gold.gold_realtime_order_metrics m\n",
+        "ORDER BY m.window_start\n"
+      ]
+    },
+    {
+      "name": "ds_rt_orders_core",
+      "displayName": "Streaming Online Order Headers (fact_online_orders)",
+      "columns": [
+        {
+          "displayName": "Total Streaming Revenue",
+          "expression": "SUM(`order_gross_amount`)"
+        },
+        {
+          "displayName": "Active Streaming Orders",
+          "expression": "COUNT(DISTINCT `order_id`)"
+        },
+        {
+          "displayName": "Active Streaming Customers",
+          "expression": "COUNT(DISTINCT `customer_id`)"
+        },
+        {
+          "displayName": "Avg Streaming Order Value",
+          "expression": "SUM(`order_gross_amount`) / NULLIF(COUNT(DISTINCT `order_id`), 0)"
+        },
+        {
+          "displayName": "Promo Order Share Ratio",
+          "expression": "SUM(CASE WHEN `promo_code_count` > 0 THEN 1 ELSE 0 END) / NULLIF(COUNT(`order_id`), 0)"
+        },
+        {
+          "displayName": "SLO Compliant Share Ratio",
+          "expression": "SUM(CASE WHEN `ingestion_latency_sec` <= 300 THEN 1 ELSE 0 END) / NULLIF(COUNT(`order_id`), 0)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  o.event_id,\n",
+        "  o.order_id,\n",
+        "  o.event_type,\n",
+        "  o.customer_id,\n",
+        "  o.sales_region,\n",
+        "  COALESCE(o.shipping_city, 'Online Direct') AS shipping_city_clean,\n",
+        "  COALESCE(o.shipping_country, o.sales_region) AS shipping_country_clean,\n",
+        "  COALESCE(o.shipping_method, 'STANDARD') AS shipping_method_clean,\n",
+        "  COALESCE(o.payment_method, 'UNSPECIFIED') AS payment_method,\n",
+        "  COALESCE(o.promo_code_count, 0) AS promo_code_count,\n",
+        "  CASE\n",
+        "    WHEN COALESCE(o.promo_code_count, 0) = 0 THEN '0. No Promo'\n",
+        "    WHEN o.promo_code_count = 1 THEN '1. Single Promo'\n",
+        "    ELSE '2. Multi-Promo Bundle (2+)'\n",
+        "  END AS promo_tier,\n",
+        "  CASE\n",
+        "    WHEN COALESCE(o.promo_code_count, 0) = 0 THEN 'NONE'\n",
+        "    ELSE CONCAT_WS(', ', o.promotion_codes)\n",
+        "  END AS promo_codes_csv,\n",
+        "  o.order_total_qty,\n",
+        "  o.order_gross_amount,\n",
+        "  o.event_time,\n",
+        "  o.processing_time,\n",
+        "  CAST(o.event_time AS DATE) AS event_date,\n",
+        "  DATE_TRUNC('MINUTE', o.event_time) AS event_minute,\n",
+        "  CONCAT(LPAD(CAST(HOUR(o.event_time) AS STRING), 2, '0'), ':00 UTC') AS event_hour_label,\n",
+        "  o.ingestion_latency_sec,\n",
+        "  CASE\n",
+        "    WHEN o.ingestion_latency_sec <= 60 THEN '1. Fast (<= 60s)'\n",
+        "    WHEN o.ingestion_latency_sec <= 300 THEN '2. Within 5m SLO (61-300s)'\n",
+        "    ELSE '3. SLO Breach (> 300s)'\n",
+        "  END AS latency_slo_bucket\n",
+        "FROM maven_dev.gold.fact_online_orders o\n",
+        "WHERE o.order_gross_amount >= :p_min_order_gross\n"
+      ],
+      "parameters": [
+        {
+          "displayName": "Min Order Gross ($)",
+          "keyword": "p_min_order_gross",
+          "dataType": "INTEGER",
+          "defaultSelection": {
+            "values": {
+              "dataType": "INTEGER",
+              "values": [
+                {
+                  "value": "0"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_rt_order_lines_products",
+      "displayName": "Streaming Order Lines + Product Taxonomy (fact_online_order_lines)",
+      "columns": [
+        {
+          "displayName": "Total Line Gross Revenue",
+          "expression": "SUM(`line_gross_amount`)"
+        },
+        {
+          "displayName": "Total Line Units Ordered",
+          "expression": "SUM(`quantity`)"
+        },
+        {
+          "displayName": "Distinct Orders Containing Item",
+          "expression": "COUNT(DISTINCT `order_id`)"
+        }
+      ],
+      "queryLines": [
+        "SELECT\n",
+        "  l.event_id,\n",
+        "  l.order_id,\n",
+        "  l.customer_id,\n",
+        "  l.sales_region,\n",
+        "  l.product_id,\n",
+        "  COALESCE(p.product_name, CONCAT('Product #', CAST(l.product_id AS STRING))) AS product_name,\n",
+        "  COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.product_name, '')) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'\n",
+        "    WHEN UPPER(COALESCE(p.product_name, '')) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'\n",
+        "    ELSE 'Food'\n",
+        "  END AS product_family,\n",
+        "  l.quantity,\n",
+        "  l.unit_price,\n",
+        "  l.line_gross_amount,\n",
+        "  l.event_time,\n",
+        "  l.processing_time,\n",
+        "  CAST(l.event_time AS DATE) AS event_date\n",
+        "FROM maven_dev.gold.fact_online_order_lines l\n",
+        "LEFT JOIN maven_dev.gold.dim_product p ON l.product_id = p.product_id\n"
+      ]
+    },
+    {
+      "name": "ds_rt_inventory_health",
+      "displayName": "Real-Time Store Inventory Health (gold_inventory_status + Store RLS)",
+      "columns": [
+        {
+          "displayName": "Alert SKU Store Pairs",
+          "expression": "SUM(CASE WHEN `stock_status` IN ('OUT_OF_STOCK', 'LOW_STOCK') THEN 1 ELSE 0 END)"
+        },
+        {
+          "displayName": "At Risk Share Ratio",
+          "expression": "SUM(CASE WHEN `stock_status` IN ('OUT_OF_STOCK', 'LOW_STOCK') THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)"
+        }
+      ],
+      "queryLines": [
+        "WITH entitled_regions AS (\n",
+        "  SELECT DISTINCT sales_region FROM maven_dev.gold.fact_online_orders\n",
+        "  UNION\n",
+        "  SELECT DISTINCT sales_region FROM maven_dev.gold.fact_sales\n",
+        ")\n",
+        "SELECT\n",
+        "  i.store_id,\n",
+        "  COALESCE(s.store_name, CONCAT('Store #', CAST(i.store_id AS STRING))) AS store_name,\n",
+        "  COALESCE(s.sales_region, 'UNKNOWN') AS sales_region,\n",
+        "  s.store_type,\n",
+        "  i.product_id,\n",
+        "  COALESCE(p.product_name, CONCAT('Product #', CAST(i.product_id AS STRING))) AS product_name,\n",
+        "  COALESCE(p.product_brand, 'Unassigned Brand') AS product_category,\n",
+        "  CASE\n",
+        "    WHEN UPPER(COALESCE(p.product_name, '')) RLIKE 'JUICE|SODA|COLA|WATER|TEA|COFFEE|DRINK|BEER|WINE|MILK' THEN 'Drink'\n",
+        "    WHEN UPPER(COALESCE(p.product_name, '')) RLIKE 'SOAP|SHAMPOO|CLEANER|TOWEL|PAPER|BATTERY|ASPIRIN|TISSUE|CANDLE|BAG' THEN 'Non-Consumable'\n",
+        "    ELSE 'Food'\n",
+        "  END AS product_family,\n",
+        "  COALESCE(i.current_stock_on_hand, i.net_quantity_change, 0) AS current_stock_on_hand,\n",
+        "  i.net_quantity_change,\n",
+        "  i.inventory_event_count,\n",
+        "  i.last_updated_event_time,\n",
+        "  CASE\n",
+        "    WHEN COALESCE(i.current_stock_on_hand, i.net_quantity_change, 0) <= 0 THEN 'OUT_OF_STOCK'\n",
+        "    WHEN COALESCE(i.current_stock_on_hand, i.net_quantity_change, 0) <= 10 THEN 'LOW_STOCK'\n",
+        "    ELSE 'HEALTHY'\n",
+        "  END AS stock_status\n",
+        "FROM maven_dev.gold.gold_inventory_status i\n",
+        "INNER JOIN maven_dev.gold.dim_store s ON i.store_id = s.store_id\n",
+        "INNER JOIN entitled_regions er ON s.sales_region = er.sales_region\n",
+        "LEFT JOIN maven_dev.gold.dim_product p ON i.product_id = p.product_id\n"
+      ]
+    },
+    {
+      "name": "ds_rt_governed_order_ledger",
+      "displayName": "Live Order Drill-Through & RLS/CLS Audit Ledger",
+      "queryLines": [
+        "WITH current_customers AS (\n",
+        "  SELECT\n",
+        "    customer_id,\n",
+        "    MAX_BY(member_card, __START_AT) AS member_card,\n",
+        "    MAX_BY(customer_name, __START_AT) AS customer_name,\n",
+        "    MAX_BY(email, __START_AT) AS email,\n",
+        "    MAX_BY(phone, __START_AT) AS phone\n",
+        "  FROM maven_dev.gold.dim_customer\n",
+        "  WHERE is_current = TRUE\n",
+        "  GROUP BY customer_id\n",
+        "),\n",
+        "masked_product_costs AS (\n",
+        "  SELECT\n",
+        "    product_id,\n",
+        "    AVG(unit_cost) AS cls_unit_cost\n",
+        "  FROM maven_dev.gold.fact_sales\n",
+        "  GROUP BY product_id\n",
+        "),\n",
+        "order_cost_rollup AS (\n",
+        "  SELECT\n",
+        "    l.event_id,\n",
+        "    ROUND(SUM(l.quantity * mc.cls_unit_cost), 2) AS est_order_cost_cls\n",
+        "  FROM maven_dev.gold.fact_online_order_lines l\n",
+        "  LEFT JOIN masked_product_costs mc ON l.product_id = mc.product_id\n",
+        "  GROUP BY l.event_id\n",
+        ")\n",
+        "SELECT\n",
+        "  current_user() AS viewer_identity,\n",
+        "  o.event_time,\n",
+        "  o.processing_time,\n",
+        "  CAST(o.event_time AS DATE) AS event_date,\n",
+        "  CONCAT(LPAD(CAST(HOUR(o.event_time) AS STRING), 2, '0'), ':00 UTC') AS event_hour_label,\n",
+        "  o.order_id,\n",
+        "  o.event_id,\n",
+        "  o.sales_region,\n",
+        "  COALESCE(o.payment_method, 'UNSPECIFIED') AS payment_method,\n",
+        "  COALESCE(o.shipping_method, 'STANDARD') AS shipping_method_clean,\n",
+        "  CASE\n",
+        "    WHEN COALESCE(o.promo_code_count, 0) = 0 THEN '0. No Promo'\n",
+        "    WHEN o.promo_code_count = 1 THEN '1. Single Promo'\n",
+        "    ELSE '2. Multi-Promo Bundle (2+)'\n",
+        "  END AS promo_tier,\n",
+        "  CASE\n",
+        "    WHEN COALESCE(o.promo_code_count, 0) = 0 THEN 'NONE'\n",
+        "    ELSE CONCAT_WS(', ', o.promotion_codes)\n",
+        "  END AS promo_codes_csv,\n",
+        "  o.order_total_qty,\n",
+        "  o.order_gross_amount,\n",
+        "  ocr.est_order_cost_cls,\n",
+        "  ROUND(o.order_gross_amount - ocr.est_order_cost_cls, 2) AS est_order_profit_cls,\n",
+        "  o.ingestion_latency_sec,\n",
+        "  CASE\n",
+        "    WHEN o.ingestion_latency_sec <= 60 THEN '1. Fast (<= 60s)'\n",
+        "    WHEN o.ingestion_latency_sec <= 300 THEN '2. Within 5m SLO (61-300s)'\n",
+        "    ELSE '3. SLO Breach (> 300s)'\n",
+        "  END AS latency_slo_bucket,\n",
+        "  COALESCE(c.member_card, 'Unassigned') AS member_card,\n",
+        "  c.customer_name,\n",
+        "  c.email,\n",
+        "  c.phone\n",
+        "FROM maven_dev.gold.fact_online_orders o\n",
+        "LEFT JOIN current_customers c ON o.customer_id = c.customer_id\n",
+        "LEFT JOIN order_cost_rollup ocr ON o.event_id = ocr.event_id\n",
+        "ORDER BY o.event_time DESC\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "p1_rt_exec_summary",
+      "displayName": "1. Executive Real-Time Summary",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p1_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 1. Executive Real-Time Streaming Summary (M-102)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Near-Real-Time Kafka Order Velocity, Revenue/Min, Payment Mix, Active Customers, and Latest Event Watermark (RLS Enforced)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 8,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_param_min_order_val",
+            "queries": [
+              {
+                "name": "param_ds_rt_orders_core_p_min_order_gross",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "parameters": [
+                    {
+                      "name": "p_min_order_gross",
+                      "keyword": "p_min_order_gross"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "parameterName": "p_min_order_gross",
+                    "queryName": "param_ds_rt_orders_core_p_min_order_gross"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Min Order Gross ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_orders_per_min",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "m_opm",
+                      "expression": "MEASURE(`Avg Orders per Minute`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_opm",
+                  "displayName": "Orders / Min",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Orders / Minute"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_rev_per_min",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "m_rpm",
+                      "expression": "MEASURE(`Avg Revenue per Minute`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_rpm",
+                  "displayName": "Revenue / Min",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue / Minute"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_total_rev",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_tot_rev",
+                      "expression": "MEASURE(`Total Streaming Revenue`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_tot_rev",
+                  "displayName": "Streaming Revenue",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Streaming Gross Revenue"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_active_orders",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_act_ord",
+                      "expression": "MEASURE(`Active Streaming Orders`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_act_ord",
+                  "displayName": "Active Orders",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Streaming Orders"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_active_cust",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_act_cust",
+                      "expression": "MEASURE(`Active Streaming Customers`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_act_cust",
+                  "displayName": "Active Customers",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Customers"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_kpi_latest_evt",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "max_evt_ts",
+                      "expression": "MAX(`event_time`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "max_evt_ts",
+                  "displayName": "Latest Event Time"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest Event Time (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_rpm_timeline",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "window_start",
+                      "expression": "`window_start`"
+                    },
+                    {
+                      "name": "m_win_rev",
+                      "expression": "MEASURE(`Windowed Gross Revenue`)"
+                    },
+                    {
+                      "name": "m_win_ord",
+                      "expression": "MEASURE(`Windowed Total Orders`)"
+                    },
+                    {
+                      "name": "m_avg_lat",
+                      "expression": "MEASURE(`Avg Ingestion Latency Sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "window_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "1-Min Event Window"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "m_win_rev",
+                      "displayName": "Revenue / Min ($)"
+                    },
+                    {
+                      "fieldName": "m_win_ord",
+                      "displayName": "Orders / Min"
+                    }
+                  ]
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_avg_lat",
+                    "displayName": "Avg Latency (sec)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "1-Minute Windowed Revenue & Order Velocity"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 7,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_payment_mix",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    },
+                    {
+                      "name": "m_tot_rev",
+                      "expression": "MEASURE(`Total Streaming Revenue`)"
+                    },
+                    {
+                      "name": "m_act_ord",
+                      "expression": "MEASURE(`Active Streaming Orders`)"
+                    },
+                    {
+                      "name": "m_aov",
+                      "expression": "MEASURE(`Avg Streaming Order Value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "m_tot_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Gross Revenue ($)"
+                },
+                "color": {
+                  "fieldName": "payment_method",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Payment Method"
+                },
+                "label": {
+                  "show": true
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_act_ord",
+                    "displayName": "Order Count"
+                  },
+                  {
+                    "fieldName": "m_aov",
+                    "displayName": "Avg Order Value ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Real-Time Payment Method Mix"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 5,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_region_streaming",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "m_tot_rev",
+                      "expression": "MEASURE(`Total Streaming Revenue`)"
+                    },
+                    {
+                      "name": "m_act_ord",
+                      "expression": "MEASURE(`Active Streaming Orders`)"
+                    },
+                    {
+                      "name": "m_act_cust",
+                      "expression": "MEASURE(`Active Streaming Customers`)"
+                    },
+                    {
+                      "name": "m_aov",
+                      "expression": "MEASURE(`Avg Streaming Order Value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_tot_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Streaming Revenue ($)"
+                },
+                "y": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "color": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_act_ord",
+                    "displayName": "Active Orders"
+                  },
+                  {
+                    "fieldName": "m_act_cust",
+                    "displayName": "Active Customers"
+                  },
+                  {
+                    "fieldName": "m_aov",
+                    "displayName": "Avg Order Value ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Streaming Revenue & Active Customers by Region"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p1_chart_promo_bundle_impact",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "promo_tier",
+                      "expression": "`promo_tier`"
+                    },
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    },
+                    {
+                      "name": "m_tot_rev",
+                      "expression": "MEASURE(`Total Streaming Revenue`)"
+                    },
+                    {
+                      "name": "m_act_ord",
+                      "expression": "MEASURE(`Active Streaming Orders`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "promo_tier",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Flattened Promo Codes per Order"
+                },
+                "y": {
+                  "fieldName": "m_tot_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Order Gross Revenue ($)"
+                },
+                "color": {
+                  "fieldName": "payment_method",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Payment Method"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_act_ord",
+                    "displayName": "Orders"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue by Flattened Promo Bundle Tier (M-129 / M-131)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 10,
+            "width": 6,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p2_velocity_latency_sla",
+      "displayName": "2. Velocity, Latency & SLA",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p2_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 2. Streaming Throughput, Event-vs-Processing Latency & SLA Health"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "1-Minute Windowed Throughput, End-to-End Ingestion Lag (processing_time - event_time), and <= 5-Minute Freshness SLO (M-29, A-33, M-120)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_event_hour",
+            "queries": [
+              {
+                "name": "q_p2_filter_event_hour_0_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "event_hour_label",
+                      "expression": "`event_hour_label`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_hour_label",
+                    "displayName": "Event Hour",
+                    "queryName": "q_p2_filter_event_hour_0_ds_rt_orders_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Event Hour (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_filter_shipping_method",
+            "queries": [
+              {
+                "name": "q_p2_filter_shipping_method_0_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "shipping_method_clean",
+                      "expression": "`shipping_method_clean`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "shipping_method_clean",
+                    "displayName": "Shipping Method",
+                    "queryName": "q_p2_filter_shipping_method_0_ds_rt_orders_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Shipping Method"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_avg_latency",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "avg_lat",
+                      "expression": "AVG(`ingestion_latency_sec`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg_lat",
+                  "displayName": "Avg Latency (s)",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg End-to-End Latency (sec)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_slo_compliance",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_slo_pct",
+                      "expression": "MEASURE(`SLO Compliant Share Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_slo_pct",
+                  "displayName": "SLO Compliant %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "SLO Compliance (<= 5 Min)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_aov",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_aov",
+                      "expression": "MEASURE(`Avg Streaming Order Value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_aov",
+                  "displayName": "Avg Order Value",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Avg Streaming Basket ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_kpi_promo_share",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "m_promo_pct",
+                      "expression": "MEASURE(`Promo Order Share Ratio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_promo_pct",
+                  "displayName": "Promo Attach %",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Promo Attach Rate"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_active_cust_area",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "window_start",
+                      "expression": "`window_start`"
+                    },
+                    {
+                      "name": "sum_act_cust",
+                      "expression": "SUM(`active_customers`)"
+                    },
+                    {
+                      "name": "sum_units_ord",
+                      "expression": "SUM(`units_ordered`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "window_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "1-Min Event Window"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "sum_units_ord",
+                      "displayName": "Units Ordered / Min"
+                    },
+                    {
+                      "fieldName": "sum_act_cust",
+                      "displayName": "Active Customers / Min"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "1-Minute Active Customers & Units Ordered Throughput"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_latency_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "window_start",
+                      "expression": "`window_start`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "m_avg_lat",
+                      "expression": "MEASURE(`Avg Ingestion Latency Sec`)"
+                    },
+                    {
+                      "name": "m_win_ord",
+                      "expression": "MEASURE(`Windowed Total Orders`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "window_start",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "1-Min Event Window"
+                },
+                "y": {
+                  "fieldName": "m_avg_lat",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Avg Latency (sec)"
+                },
+                "color": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_win_ord",
+                    "displayName": "Orders in Window"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Ingestion Latency Trend & SLO Distribution by Region"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_chart_payment_region_heatmap",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    },
+                    {
+                      "name": "m_tot_rev",
+                      "expression": "MEASURE(`Total Streaming Revenue`)"
+                    },
+                    {
+                      "name": "m_act_ord",
+                      "expression": "MEASURE(`Active Streaming Orders`)"
+                    },
+                    {
+                      "name": "m_aov",
+                      "expression": "MEASURE(`Avg Streaming Order Value`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "heatmap",
+              "encodings": {
+                "x": {
+                  "fieldName": "payment_method",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Payment Method"
+                },
+                "y": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "color": {
+                  "fieldName": "m_tot_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Streaming Revenue ($)"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_act_ord",
+                    "displayName": "Active Orders"
+                  },
+                  {
+                    "fieldName": "m_aov",
+                    "displayName": "Avg Order Value ($)"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales Region x Payment Method Revenue Heatmap"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p2_table_minute_windows",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "window_start",
+                      "expression": "`window_start`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    },
+                    {
+                      "name": "sum_ord",
+                      "expression": "SUM(`orders_per_minute`)"
+                    },
+                    {
+                      "name": "sum_cust",
+                      "expression": "SUM(`active_customers`)"
+                    },
+                    {
+                      "name": "sum_units",
+                      "expression": "SUM(`units_ordered`)"
+                    },
+                    {
+                      "name": "sum_rev",
+                      "expression": "SUM(`revenue_per_minute`)"
+                    },
+                    {
+                      "name": "avg_lat",
+                      "expression": "AVG(`avg_latency_sec`)"
+                    },
+                    {
+                      "name": "max_evt",
+                      "expression": "MAX(`latest_event_time`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "window_start",
+                    "displayName": "Window Start"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method"
+                  },
+                  {
+                    "fieldName": "sum_ord",
+                    "displayName": "Orders / Min"
+                  },
+                  {
+                    "fieldName": "sum_cust",
+                    "displayName": "Active Customers"
+                  },
+                  {
+                    "fieldName": "sum_units",
+                    "displayName": "Units Ordered"
+                  },
+                  {
+                    "fieldName": "sum_rev",
+                    "displayName": "Revenue / Min ($)"
+                  },
+                  {
+                    "fieldName": "avg_lat",
+                    "displayName": "Avg Latency (s)"
+                  },
+                  {
+                    "fieldName": "max_evt",
+                    "displayName": "Latest Event Time"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "1-Minute Windowed Streaming Telemetry Table"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3_live_products_inventory",
+      "displayName": "3. Live Products & Inventory Health",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p3_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 3. Live Product Demand & Real-Time Store Inventory Health"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Exploded Streaming Line-Item Velocity (fact_online_order_lines) Paired with Kafka Store Stock-on-Hand Alerts (gold_inventory_status)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_product_family",
+            "queries": [
+              {
+                "name": "q_p3_filter_product_family_0_ds_rt_order_lines_products",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p3_filter_product_family_1_ds_rt_inventory_health",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family",
+                    "queryName": "q_p3_filter_product_family_0_ds_rt_order_lines_products"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Product Family",
+                    "queryName": "q_p3_filter_product_family_1_ds_rt_inventory_health"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Product Family"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_product_brand",
+            "queries": [
+              {
+                "name": "q_p3_filter_product_brand_0_ds_rt_order_lines_products",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p3_filter_product_brand_1_ds_rt_inventory_health",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Brand / Category",
+                    "queryName": "q_p3_filter_product_brand_0_ds_rt_order_lines_products"
+                  },
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Brand / Category",
+                    "queryName": "q_p3_filter_product_brand_1_ds_rt_inventory_health"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Brand / Category"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_filter_stock_status",
+            "queries": [
+              {
+                "name": "q_p3_filter_stock_status_0_ds_rt_inventory_health",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "stock_status",
+                      "expression": "`stock_status`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "stock_status",
+                    "displayName": "Stock Status",
+                    "queryName": "q_p3_filter_stock_status_0_ds_rt_inventory_health"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Inventory Stock Status"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_line_units",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "m_line_units",
+                      "expression": "MEASURE(`Total Line Units Ordered`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_line_units",
+                  "displayName": "Units Ordered",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Streaming Units Ordered"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_distinct_skus",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "cnt_skus",
+                      "expression": "COUNT(DISTINCT `product_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "cnt_skus",
+                  "displayName": "Active SKUs",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active SKUs Ordered Live"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_low_out_stock",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "m_alerts",
+                      "expression": "MEASURE(`Alert SKU Store Pairs`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "m_alerts",
+                  "displayName": "Stock Alerts",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Low / Out-of-Stock Alerts"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_kpi_latest_inv_ts",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "max_inv_ts",
+                      "expression": "MAX(`last_updated_event_time`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "max_inv_ts",
+                  "displayName": "Latest Stock Event"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latest Inventory Event (UTC)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_top_live_products",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "m_line_rev",
+                      "expression": "MEASURE(`Total Line Gross Revenue`)"
+                    },
+                    {
+                      "name": "m_line_units",
+                      "expression": "MEASURE(`Total Line Units Ordered`)"
+                    },
+                    {
+                      "name": "m_ord_cnt",
+                      "expression": "MEASURE(`Distinct Orders Containing Item`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "m_line_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Line Gross Revenue ($)"
+                },
+                "y": {
+                  "fieldName": "product_name",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Name"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "extra": [
+                  {
+                    "fieldName": "m_line_units",
+                    "displayName": "Units Ordered"
+                  },
+                  {
+                    "fieldName": "m_ord_cnt",
+                    "displayName": "Distinct Orders"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Top Live Products by Streaming Line Revenue ($)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_inventory_status_region",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "stock_status",
+                      "expression": "`stock_status`"
+                    },
+                    {
+                      "name": "sku_store_cnt",
+                      "expression": "COUNT(*)"
+                    },
+                    {
+                      "name": "sum_soh",
+                      "expression": "SUM(`current_stock_on_hand`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sku_store_cnt",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Store-SKU Pairs"
+                },
+                "y": {
+                  "fieldName": "sales_region",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sales Region"
+                },
+                "color": {
+                  "fieldName": "stock_status",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Stock Status"
+                },
+                "extra": [
+                  {
+                    "fieldName": "sum_soh",
+                    "displayName": "Total Stock on Hand"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Real-Time Store Inventory Status by Region (Kafka Inventory Stream)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_chart_price_live_velocity",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "product_category",
+                      "expression": "`product_category`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "avg_unit_price",
+                      "expression": "AVG(`unit_price`)"
+                    },
+                    {
+                      "name": "m_line_units",
+                      "expression": "MEASURE(`Total Line Units Ordered`)"
+                    },
+                    {
+                      "name": "m_line_rev",
+                      "expression": "MEASURE(`Total Line Gross Revenue`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "avg_unit_price",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Avg Unit Price ($)"
+                },
+                "y": {
+                  "fieldName": "m_line_units",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Live Units Ordered"
+                },
+                "color": {
+                  "fieldName": "product_family",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product Family"
+                },
+                "size": {
+                  "fieldName": "m_line_rev",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Line Gross Revenue ($)"
+                },
+                "extra": [
+                  {
+                    "fieldName": "product_category",
+                    "displayName": "Brand / Category"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Unit Price vs. Live Streaming Order Velocity"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "p3_table_inventory_watchlist",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "product_name",
+                      "expression": "`product_name`"
+                    },
+                    {
+                      "name": "product_family",
+                      "expression": "`product_family`"
+                    },
+                    {
+                      "name": "stock_status",
+                      "expression": "`stock_status`"
+                    },
+                    {
+                      "name": "soh",
+                      "expression": "MAX(`current_stock_on_hand`)"
+                    },
+                    {
+                      "name": "net_chg",
+                      "expression": "SUM(`net_quantity_change`)"
+                    },
+                    {
+                      "name": "evt_cnt",
+                      "expression": "SUM(`inventory_event_count`)"
+                    },
+                    {
+                      "name": "last_ts",
+                      "expression": "MAX(`last_updated_event_time`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Store Name"
+                  },
+                  {
+                    "fieldName": "product_name",
+                    "displayName": "Product Name"
+                  },
+                  {
+                    "fieldName": "product_family",
+                    "displayName": "Family"
+                  },
+                  {
+                    "fieldName": "stock_status",
+                    "displayName": "Stock Status"
+                  },
+                  {
+                    "fieldName": "soh",
+                    "displayName": "Stock on Hand"
+                  },
+                  {
+                    "fieldName": "net_chg",
+                    "displayName": "Net Qty Delta"
+                  },
+                  {
+                    "fieldName": "evt_cnt",
+                    "displayName": "Kafka Events"
+                  },
+                  {
+                    "fieldName": "last_ts",
+                    "displayName": "Last Event Time"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Real-Time Store Inventory & Restock Watchlist"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "p4_live_order_drillthrough_ledger",
+      "displayName": "4. Live Order Drill-Through & RLS/CLS",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "p4_hdr_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### 4. Live Order Drill-Through & RLS/CLS Governance Ledger"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_hdr_subtitle",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Right-Click Any Chart on Pages 1-3 to Drill Here: Verifies Regional RLS (M-67), Customer PII Masking (M-68), and Flattened Promo Arrays (M-129)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_order_id",
+            "queries": [
+              {
+                "name": "q_p4_filter_order_id_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "order_id",
+                      "expression": "`order_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-text-entry",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "order_id",
+                    "displayName": "Order ID",
+                    "queryName": "q_p4_filter_order_id_0_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Order ID Search"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_member_card",
+            "queries": [
+              {
+                "name": "q_p4_filter_member_card_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "member_card",
+                      "expression": "`member_card`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "member_card",
+                    "displayName": "Member Card",
+                    "queryName": "q_p4_filter_member_card_0_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Customer Loyalty Card (dim_customer)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_filter_event_id",
+            "queries": [
+              {
+                "name": "q_p4_filter_event_id_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "event_id",
+                      "expression": "`event_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-text-entry",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_id",
+                    "displayName": "Event ID",
+                    "queryName": "q_p4_filter_event_id_0_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Kafka Event ID Search"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_payment",
+            "queries": [
+              {
+                "name": "q_p4_dt_payment_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_payment_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_payment_2_ds_rt_minute_windows",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_p4_dt_payment_0_ds_rt_governed_order_ledger"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_p4_dt_payment_1_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_p4_dt_payment_2_ds_rt_minute_windows"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Payment Method (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_promo_tier",
+            "queries": [
+              {
+                "name": "q_p4_dt_promo_tier_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "promo_tier",
+                      "expression": "`promo_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_promo_tier_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "promo_tier",
+                      "expression": "`promo_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "promo_tier",
+                    "displayName": "Promo Bundle Tier",
+                    "queryName": "q_p4_dt_promo_tier_0_ds_rt_governed_order_ledger"
+                  },
+                  {
+                    "fieldName": "promo_tier",
+                    "displayName": "Promo Bundle Tier",
+                    "queryName": "q_p4_dt_promo_tier_1_ds_rt_orders_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Promo Tier (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_shipping",
+            "queries": [
+              {
+                "name": "q_p4_dt_shipping_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "shipping_method_clean",
+                      "expression": "`shipping_method_clean`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_shipping_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "shipping_method_clean",
+                      "expression": "`shipping_method_clean`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "shipping_method_clean",
+                    "displayName": "Shipping Method",
+                    "queryName": "q_p4_dt_shipping_0_ds_rt_governed_order_ledger"
+                  },
+                  {
+                    "fieldName": "shipping_method_clean",
+                    "displayName": "Shipping Method",
+                    "queryName": "q_p4_dt_shipping_1_ds_rt_orders_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Shipping Method (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_dt_hour",
+            "queries": [
+              {
+                "name": "q_p4_dt_hour_0_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "event_hour_label",
+                      "expression": "`event_hour_label`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_p4_dt_hour_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "event_hour_label",
+                      "expression": "`event_hour_label`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_hour_label",
+                    "displayName": "Event Hour",
+                    "queryName": "q_p4_dt_hour_0_ds_rt_governed_order_ledger"
+                  },
+                  {
+                    "fieldName": "event_hour_label",
+                    "displayName": "Event Hour",
+                    "queryName": "q_p4_dt_hour_1_ds_rt_orders_core"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Event Hour (Drill-Through)"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 4,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_viewer_identity",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "viewer_id",
+                      "expression": "MAX(`viewer_identity`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "viewer_id",
+                  "displayName": "Viewer Email"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Active Viewer Identity"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_visible_regions",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "vis_regions",
+                      "expression": "COUNT(DISTINCT `sales_region`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "vis_regions",
+                  "displayName": "Visible Regions"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Entitled Regions Visible (RLS)"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_kpi_visible_orders",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "vis_orders",
+                      "expression": "COUNT(`order_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "vis_orders",
+                  "displayName": "Visible Orders",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Visible Streaming Orders"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 6,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_chart_member_card_orders",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "member_card",
+                      "expression": "`member_card`"
+                    },
+                    {
+                      "name": "sum_gross",
+                      "expression": "SUM(`order_gross_amount`)"
+                    },
+                    {
+                      "name": "cnt_ord",
+                      "expression": "COUNT(DISTINCT `order_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum_gross",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Streaming Revenue ($)"
+                },
+                "y": {
+                  "fieldName": "member_card",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Customer Member Card"
+                },
+                "extra": [
+                  {
+                    "fieldName": "cnt_ord",
+                    "displayName": "Orders"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Streaming Revenue by Customer Card Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 3,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "p4_table_governed_stream_ledger",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "event_time",
+                      "expression": "`event_time`"
+                    },
+                    {
+                      "name": "order_id",
+                      "expression": "`order_id`"
+                    },
+                    {
+                      "name": "event_id",
+                      "expression": "`event_id`"
+                    },
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    },
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    },
+                    {
+                      "name": "promo_codes_csv",
+                      "expression": "`promo_codes_csv`"
+                    },
+                    {
+                      "name": "order_total_qty",
+                      "expression": "`order_total_qty`"
+                    },
+                    {
+                      "name": "order_gross_amount",
+                      "expression": "`order_gross_amount`"
+                    },
+                    {
+                      "name": "est_order_cost_cls",
+                      "expression": "`est_order_cost_cls`"
+                    },
+                    {
+                      "name": "est_order_profit_cls",
+                      "expression": "`est_order_profit_cls`"
+                    },
+                    {
+                      "name": "ingestion_latency_sec",
+                      "expression": "`ingestion_latency_sec`"
+                    },
+                    {
+                      "name": "customer_name",
+                      "expression": "`customer_name`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "phone",
+                      "expression": "`phone`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time",
+                    "displayName": "Event Time (UTC)"
+                  },
+                  {
+                    "fieldName": "order_id",
+                    "displayName": "Order ID"
+                  },
+                  {
+                    "fieldName": "event_id",
+                    "displayName": "Kafka Event ID"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Region [RLS]"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method"
+                  },
+                  {
+                    "fieldName": "promo_codes_csv",
+                    "displayName": "Flattened Promos"
+                  },
+                  {
+                    "fieldName": "order_total_qty",
+                    "displayName": "Units"
+                  },
+                  {
+                    "fieldName": "order_gross_amount",
+                    "displayName": "Order Gross [$]"
+                  },
+                  {
+                    "fieldName": "est_order_cost_cls",
+                    "displayName": "Order Cost [Financial CLS]"
+                  },
+                  {
+                    "fieldName": "est_order_profit_cls",
+                    "displayName": "Order Profit [Financial CLS]"
+                  },
+                  {
+                    "fieldName": "ingestion_latency_sec",
+                    "displayName": "Latency (sec)"
+                  },
+                  {
+                    "fieldName": "customer_name",
+                    "displayName": "Customer Name [PII CLS]"
+                  },
+                  {
+                    "fieldName": "email",
+                    "displayName": "Email [PII CLS]"
+                  },
+                  {
+                    "fieldName": "phone",
+                    "displayName": "Phone [PII CLS]"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Live Streaming Order & Customer PII Audit Ledger"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 9,
+            "width": 9,
+            "height": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "global_filters_panel",
+      "displayName": "Global Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layout": [
+        {
+          "widget": {
+            "name": "gf_event_date",
+            "queries": [
+              {
+                "name": "q_gf_event_date_0_ds_rt_minute_windows",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_2_ds_rt_order_lines_products",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_event_date_3_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Event Date",
+                    "queryName": "q_gf_event_date_0_ds_rt_minute_windows"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Event Date",
+                    "queryName": "q_gf_event_date_1_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Event Date",
+                    "queryName": "q_gf_event_date_2_ds_rt_order_lines_products"
+                  },
+                  {
+                    "fieldName": "event_date",
+                    "displayName": "Event Date",
+                    "queryName": "q_gf_event_date_3_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Event Date Range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_sales_region",
+            "queries": [
+              {
+                "name": "q_gf_sales_region_0_ds_rt_minute_windows",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_2_ds_rt_order_lines_products",
+                "query": {
+                  "datasetName": "ds_rt_order_lines_products",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_3_ds_rt_inventory_health",
+                "query": {
+                  "datasetName": "ds_rt_inventory_health",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_sales_region_4_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "sales_region",
+                      "expression": "`sales_region`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_0_ds_rt_minute_windows"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_1_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_2_ds_rt_order_lines_products"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_3_ds_rt_inventory_health"
+                  },
+                  {
+                    "fieldName": "sales_region",
+                    "displayName": "Sales Region",
+                    "queryName": "q_gf_sales_region_4_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Sales Region (RLS)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_payment_method",
+            "queries": [
+              {
+                "name": "q_gf_payment_method_0_ds_rt_minute_windows",
+                "query": {
+                  "datasetName": "ds_rt_minute_windows",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_payment_method_1_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_payment_method_2_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "payment_method",
+                      "expression": "`payment_method`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_gf_payment_method_0_ds_rt_minute_windows"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_gf_payment_method_1_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "payment_method",
+                    "displayName": "Payment Method",
+                    "queryName": "q_gf_payment_method_2_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Payment Method"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_promo_tier",
+            "queries": [
+              {
+                "name": "q_gf_promo_tier_0_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "promo_tier",
+                      "expression": "`promo_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_promo_tier_1_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "promo_tier",
+                      "expression": "`promo_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "promo_tier",
+                    "displayName": "Promo Bundle Tier",
+                    "queryName": "q_gf_promo_tier_0_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "promo_tier",
+                    "displayName": "Promo Bundle Tier",
+                    "queryName": "q_gf_promo_tier_1_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Promo Bundle Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "gf_latency_slo",
+            "queries": [
+              {
+                "name": "q_gf_latency_slo_0_ds_rt_orders_core",
+                "query": {
+                  "datasetName": "ds_rt_orders_core",
+                  "fields": [
+                    {
+                      "name": "latency_slo_bucket",
+                      "expression": "`latency_slo_bucket`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_gf_latency_slo_1_ds_rt_governed_order_ledger",
+                "query": {
+                  "datasetName": "ds_rt_governed_order_ledger",
+                  "fields": [
+                    {
+                      "name": "latency_slo_bucket",
+                      "expression": "`latency_slo_bucket`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "latency_slo_bucket",
+                    "displayName": "Latency SLO Tier",
+                    "queryName": "q_gf_latency_slo_0_ds_rt_orders_core"
+                  },
+                  {
+                    "fieldName": "latency_slo_bucket",
+                    "displayName": "Latency SLO Tier",
+                    "queryName": "q_gf_latency_slo_1_ds_rt_governed_order_ledger"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Latency SLO Tier"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ]
+    }
+  ]
+}
